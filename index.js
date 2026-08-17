@@ -112,40 +112,73 @@ async function scrape() {
     console.log('✅ Dashboard cargado. Extrayendo datos...');
 
     const datos = await page.evaluate(() => {
-      // Localiza una sección por el texto del <h3> y devuelve la tabla dentro
-      function tablaDeSeccion(titulo) {
-        const secciones = Array.from(document.querySelectorAll('div.epx-sect'));
-        for (const sec of secciones) {
-          const h3 = sec.querySelector('h3');
-          if (h3 && h3.textContent.trim().toLowerCase() === titulo.toLowerCase()) {
-            return sec.querySelector('table');
-          }
+      // Función auxiliar para limpiar texto
+      const limpiar = (texto = '') => texto.replace(/\s+/g, ' ').trim();
+
+      // Extraer datos identificando tablas por sus headers únicos (máximo robustez)
+      const datos = { asignaciones: [], equipo: [] };
+
+      // Obtener todas las tablas de la página
+      const todasLasTablas = Array.from(document.querySelectorAll('table'));
+
+      // ---- Identificar la tabla "Asignaciones y entregas" ----
+      // Tiene headers: ["nombre", "celular", "supervisor", "head mount"]
+      let tablaAsig = null;
+      for (const tabla of todasLasTablas) {
+        const thead = tabla.querySelector('thead');
+        if (!thead) continue;
+        const headers = Array.from(thead.querySelectorAll('th')).map(th => 
+          th.textContent.trim().toLowerCase()
+        );
+        // Verificar si coincide con el patrón de "Asignaciones y entregas"
+        // Esta tabla tiene exactamente 4 columnas de datos y el tercer header es "supervisor"
+        if (headers.length >= 4 && 
+            headers[0] === 'nombre' && 
+            headers[1] === 'celular' && 
+            headers[2] === 'supervisor') {
+          tablaAsig = tabla;
+          break;
         }
-        return null;
       }
 
-      // ---- Tabla 1: "Asignaciones y entregas" ----
-      // Columnas: [0] Nombre, [1] Celular, [2] Supervisor, [3] Head mount
-      const asignaciones = [];
-      const tablaAsig = tablaDeSeccion('Asignaciones y entregas');
+      // ---- Identificar la tabla "Su equipo" ----
+      // Tiene headers: ["nombre", "fuente", "celular", "horas aprobadas", "no aprobadas", "qué le falta"]
+      let tablaEquipo = null;
+      for (const tabla of todasLasTablas) {
+        const thead = tabla.querySelector('thead');
+        if (!thead) continue;
+        const headers = Array.from(thead.querySelectorAll('th')).map(th => 
+          th.textContent.trim().toLowerCase()
+        );
+        // Verificar si coincide con el patrón de "Su equipo"
+        // Esta tabla tiene 6 columnas y el segundo header es "fuente"
+        if (headers.length >= 6 && 
+            headers[0] === 'nombre' && 
+            headers[1] === 'fuente' && 
+            headers[2] === 'celular') {
+          tablaEquipo = tabla;
+          break;
+        }
+      }
+
+      // ---- Procesar Tabla 1: "Asignaciones y entregas" ----
+      // Columnas: [0] Nombre, [1] Celular, [2] Supervisor (dropdown), [3] Head mount
       if (tablaAsig) {
         tablaAsig.querySelectorAll('tbody tr').forEach((tr) => {
           const tds = tr.querySelectorAll('td');
           if (tds.length >= 4) {
             const nombre = tds[0]?.textContent.trim() || '';
-            // El supervisor elegido es el <option selected> dentro del select.eqsel
+            // Supervisor: extraer el option selected del select con clase eqsel
             const select = tds[2]?.querySelector('select.eqsel');
             const optionElegida = select ? select.querySelector('option[selected]') : null;
             const supervisor = optionElegida ? optionElegida.textContent.trim() : 'Sin supervisor';
-            asignaciones.push({ nombre, supervisor });
+            datos.asignaciones.push({ nombre, supervisor });
           }
         });
       }
 
-      // ---- Tabla 2: "Su equipo" ----
+      // ---- Procesar Tabla 2: "Su equipo" ----
       // Columnas: [0] Nombre, [1] Fuente, [2] Celular, [3] Horas aprobadas, [4] No aprobadas, [5] Qué le falta
-      const equipo = [];
-      const tablaEquipo = tablaDeSeccion('Su equipo');
       if (tablaEquipo) {
         tablaEquipo.querySelectorAll('tbody tr').forEach((tr) => {
           const tds = tr.querySelectorAll('td');
@@ -154,21 +187,36 @@ async function scrape() {
             const horasAprobadas = limpiar(tds[3]?.textContent) || '0';
             const noAprobadas = limpiar(tds[4]?.textContent) || '0';
 
-            // "Qué le falta": puede ser un <span class="epx-falta"> (uno o varios) o texto "al día"
-            const queLeFalta = limpiar(tds[5]?.textContent) || '';
-
-            // Regla Flag: si NO contiene "al día" -> flag = texto de lo que falta; si "al día" -> vacío
-            let flag = '';
-            if (!queLeFalta.toLowerCase().includes('al día')) {
-              flag = queLeFalta;
+            // "Qué le falta": puede contener <span class="epx-falta"> uno o varios, o texto "al día"
+            const quintaColumna = tds[5];
+            let textoFalta = '';
+            const spansFalta = quintaColumna.querySelectorAll('span.epx-falta');
+            if (spansFalta.length > 0) {
+              // Extraer texto de todos los spans de falta
+              textoFalta = Array.from(spansFalta).map(span => span.textContent.trim()).join(', ');
+            } else {
+              // Si no hay spans, usar el texto directo
+              textoFalta = limpiar(quintaColumna.textContent);
             }
 
-            equipo.push({ nombre, horas_aprobadas: horasAprobadas, no_aprobadas: noAprobadas, flag });
+            // Regla Flag: si es "al día" o vacío -> flag = null/ vacío; si tiene faltas -> concatenarlas
+            let flag = '';
+            const lowerFalta = textoFalta.toLowerCase();
+            if (lowerFalta.includes('al día')) {
+              flag = ''; // al día = sin flag
+            } else if (textoFalta === '') {
+              flag = ''; // vacío = sin flag
+            } else {
+              // Concatenar las faltas separadas por comas
+              flag = textoFalta;
+            }
+
+            datos.equipo.push({ nombre, horas_aprobadas: horasAprobadas, no_aprobadas: noAprobadas, flag });
           }
         });
       }
 
-      return { asignaciones, equipo };
+      return datos;
     });
 
     // ---- Cruce de datos: asignar Supervisor (tabla 1) a cada miembro (tabla 2) ----
