@@ -69,35 +69,31 @@ async function login(page) {
   // Cerrar el banner de cookies antes de interactuar con el login
   await cerrarCookies(page);
 
+  // Dar tiempo al DOM para que se asiente después de cerrar cookies
+  await page.waitForTimeout(1500);
+
   const tienePassword = await page.locator('input[type="password"]').count();
   if (tienePassword > 0) {
     console.log('→ Formulario de login detectado, iniciando sesión...');
 
-    const emailInput = page.locator(
-      'input[type="email"], input[autocomplete="email"], input[name="email"], input[name="correo"]'
-    ).first();
-    const passInput = page.locator('input[type="password"]').first();
+    const emailInput = page.locator('#email');
+    const passInput = page.locator('#password');
 
     await emailInput.fill(EMPOWER_EMAIL);
     await passInput.fill(EMPOWER_PASS);
 
-    // Click en el botón de ingreso
-    const btn = page.locator(
-      'button[type="submit"], button:has-text("Ingresar"), button:has-text("Entrar"), button:has-text("Iniciar"), button:has-text("Acceder")'
-    ).first();
+    // Click en el botón de ingreso - el botón "Entrar" tiene id="btnLogin"
+    const btn = page.locator('#btnLogin');
 
     if (await btn.count() > 0) {
-      // force: true evita que el banner residual intercepte el clic
-      await btn.click({ force: true });
+      await btn.click({ timeout: 10000 });
     } else {
       await passInput.press('Enter');
     }
 
-    // Esperar a que desaparezca el login
-    await page.waitForFunction(
-      () => document.querySelectorAll('input[type="password"]').length === 0,
-      { timeout: 30000 }
-    );
+    // Esperar a que cargue el dashboard (login exitoso vía SPA)
+    // La URL no cambia, pero aparecen las secciones del dashboard
+    await page.waitForSelector('div.epx-sect h3', { timeout: 60000 });
   } else {
     console.log('→ Sesión ya activa, sin necesidad de login.');
   }
@@ -112,7 +108,7 @@ async function scrape() {
 
     // Esperar a que cargue el dashboard: buscamos el título de la sección "Su panel de partner"
     // o cualquiera de las secciones del dashboard
-    await page.waitForSelector('div.epx-sect h3', { timeout: 30000 });
+    await page.waitForSelector('div.epx-sect h3', { timeout: 60000 });
     console.log('✅ Dashboard cargado. Extrayendo datos...');
 
     const datos = await page.evaluate(() => {
