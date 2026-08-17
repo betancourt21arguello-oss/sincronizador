@@ -1,18 +1,20 @@
-// Script de sincronización: Empower Dashboard → Supabase
-// 1. Login automático
-// 2. Extrae las 3 tablas del dashboard
-// 3. Cruza datos: asigna supervisores a miembros del equipo
-// 4. Calcula horas y flags
-// 5. Guarda en Supabase
+// Script de sincronización: EmpowerLink BPO Dashboard → Supabase
+// 1. Login automático en https://app.empowerlinkbpo.com/app
+// 2. Extrae las tablas del dashboard ("Asignaciones y entregas" y "Su equipo")
+// 3. Cruza datos: asigna el Supervisor (tabla 1) a cada miembro del Equipo (tabla 2)
+// 4. Calcula el Flag según la regla "al día"
+// 5. Hace upsert en Supabase (match por nombre) sin duplicar
 require('dotenv').config();
 const { createClient } = require('@supabase/supabase-js');
 const { chromium } = require('playwright');
 
 const SUPABASE_URL = process.env.SUPABASE_URL || '';
-const SUPABASE_KEY = process.env.SUPABASE_SERVICE_KEY || '';
-const EMPOWER_URL = process.env.EMPOWER_URL || 'https://app.empower...';
+const SUPABASE_KEY = process.env.SUPABASE_KEY || '';
+const EMPOWER_URL = process.env.EMPOWER_URL || 'https://app.empowerlinkbpo.com/app';
 const EMPOWER_EMAIL = process.env.EMPOWER_EMAIL;
 const EMPOWER_PASS = process.env.EMPOWER_PASS;
+
+const TABLA_DESTINO = 'equipo_empowerlink';
 
 if (!SUPABASE_URL || !SUPABASE_KEY || !EMPOWER_EMAIL || !EMPOWER_PASS) {
   console.error('❌ Faltan variables de entorno. Revisa el archivo .env');
@@ -21,83 +23,172 @@ if (!SUPABASE_URL || !SUPABASE_KEY || !EMPOWER_EMAIL || !EMPOWER_PASS) {
 
 const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
 
-function limpiar(nombre) {
-  return nombre.replace(/\s+/g, ' ').trim();
+function limpiar(texto = '') {
+  return texto.replace(/\s+/g, ' ').trim();
+}
+
+// --- Login robusto: navega y, si aparece el formulario, inicia sesión ---
+async function login(page) {
+  console.log('→ Navegando al dashboard...');
+  await page.goto(EMPOWER_URL, { waitUntil: 'domcontentloaded', timeout: 60000 });
+
+  // Esperar un poco a que la app decida si muestra login o dashboard
+  await page.waitForTimeout(2500);
+
+  const tienePassword = await page.locator('input[type="password"]').count();
+  if (tienePassword > 0) {
+    console.log('→ Formulario de login detectado, iniciando sesión...');
+
+    const emailInput = page.locator(
+      'input[type="email"], input[autocomplete="email"], input[name="email"], input[name="correo"]'
+    ).first();
+    const passInput = page.locator('input[type="password"]').first();
+
+    await emailInput.fill(EMPOWER_EMAIL);
+    await passInput.fill(EMPOWER_PASS);
+
+    // Click en el botón de ingreso
+    const btn = page.locator(
+      'button[type="submit"], button:has-text("Ingresar"), button:has-text("Entrar"), button:has-text("Iniciar"), button:has-text("Acceder")'
+    ).first();
+
+    if (await btn.count() > 0) {
+      await btn.click();
+    } else {
+      await passInput.press('Enter');
+    }
+
+    // Esperar a que desaparezca el login
+    await page.waitForFunction(
+      () => document.querySelectorAll('input[type="password"]').length === 0,
+      { timeout: 30000 }
+    );
+  } else {
+    console.log('→ Sesión ya activa, sin necesidad de login.');
+  }
 }
 
 async function scrape() {
   const browser = await chromium.launch({ headless: true });
   const page = await browser.newPage();
 
-  console.log('→ Navegando al login...');
-  await page.goto('https://app.empowerlink.com/login', { waitUntil: 'networkidle' });
-  
-  await page.fill('#email', process.env.EMPOWER_EMAIL);
-  await page.fill('#password', process.env.EMPOWER_PASSWORD);
-  await page.click('button[type="submit"]');
-  await page.waitForTimeout(4000ices);
+  try {
+    await login(page);
 
-  console.log('→ Login completado. URL:', page.url());
+    // Esperar a que cargue el dashboard: buscamos el título de la sección "Su panel de partner"
+    // o cualquiera de las secciones del dashboard
+    await page.waitForSelector('div.epx-sect h3', { timeout: 30000 });
+    console.log('✅ Dashboard cargado. Extrayendo datos...');
 
-  // Esperar a que cargue el dashboard (tabla de asignaciones)
-  await page.waitForSelector('table', { timeout: 20000 });
-  console.log('Dashboard cargado. Extrayendo datos...');
-
-  const datos = await page.evaluate(() => {
-    const tablas = document.querySelectorAll('table');
-    const resultado = { asignaciones: [], equipo: [], resumen: [] };
-
-    // Tabla 0: Asignaciones (Código, Fuente, Creado por, Gente)
-    if (tablas[0]) {
-      tablas[0].querySelectorAll('tbody tr').forEach((tr) => {
-        const tds = tr.querySelectorAll('td');
-        if (tds.length >= 3) {
-          resultado.asignaciones.push({
-            codigo: tds[0]?.innerText.trim() || '',
-            fuente: tds[1]?.innerText.trim() || '',
-            creado_por: tds[2]?.innerText.trim() || '',
-            estado: tds[3]?.innerText.trim() || ''
-          });
+    const datos = await page.evaluate(() => {
+      // Localiza una sección por el texto del <h3> y devuelve la tabla dentro
+      function tablaDeSeccion(titulo) {
+        const secciones = Array.from(document.querySelectorAll('div.epx-sect'));
+        for (const sec of secciones) {
+          const h3 = sec.querySelector('h3');
+          if (h3 && h3.textContent.trim().toLowerCase() === titulo.toLowerCase()) {
+            return sec.querySelector('table');
+          }
         }
-      });
-    }
+        return null;
+      }
 
-    // Tabla de miembros del equipo
-    if (tablas[1]) {
-      const filas = tablas[1].querySelectorAll('tbody tr');
-      filas.forEach((fila) => {
-        const tds = fila.querySelectorAll('td');
-        if (tds.length >= 6) {
-          const nombre = tds[0]?.innerText.trim() || '';
-          const telefono = tds[1]?.innerText.trim() || '';
-          const supervisor = tds[2]?.innerText.trim() || '';
-          const horasAprobadas = tds[3]?.innerText.trim() || '0';
-          const noAprobadas = tds[4]?.innerText.trim() || '0';
-          const flag = tds[5]?.innerText.trim() || '';
-          
-          equipo.push({
-            nombre,
-            telefono,
-            supervisor,
-            horas_aprobadas: parseFloat(horasAprobadas.replace(/[^0-9.-]/g, '')) || 0,
-            no_aprobadas: parseFloat(noAprobadas.replace(/[^0-9.-]/g, '')) || 0,
-            flag
-          });
-        }
-      });
-      return equipo;
+      // ---- Tabla 1: "Asignaciones y entregas" ----
+      // Columnas: [0] Nombre, [1] Celular, [2] Supervisor, [3] Head mount
+      const asignaciones = [];
+      const tablaAsig = tablaDeSeccion('Asignaciones y entregas');
+      if (tablaAsig) {
+        tablaAsig.querySelectorAll('tbody tr').forEach((tr) => {
+          const tds = tr.querySelectorAll('td');
+          if (tds.length >= 4) {
+            const nombre = tds[0]?.textContent.trim() || '';
+            // El supervisor elegido es el <option selected> dentro del select.eqsel
+            const select = tds[2]?.querySelector('select.eqsel');
+            const optionElegida = select ? select.querySelector('option[selected]') : null;
+            const supervisor = optionElegida ? optionElegida.textContent.trim() : 'Sin supervisor';
+            asignaciones.push({ nombre, supervisor });
+          }
+        });
+      }
+
+      // ---- Tabla 2: "Su equipo" ----
+      // Columnas: [0] Nombre, [1] Fuente, [2] Celular, [3] Horas aprobadas, [4] No aprobadas, [5] Qué le falta
+      const equipo = [];
+      const tablaEquipo = tablaDeSeccion('Su equipo');
+      if (tablaEquipo) {
+        tablaEquipo.querySelectorAll('tbody tr').forEach((tr) => {
+          const tds = tr.querySelectorAll('td');
+          if (tds.length >= 6) {
+            const nombre = tds[0]?.textContent.trim() || '';
+            const horasAprobadas = limpiar(tds[3]?.textContent) || '0';
+            const noAprobadas = limpiar(tds[4]?.textContent) || '0';
+
+            // "Qué le falta": puede ser un <span class="epx-falta"> (uno o varios) o texto "al día"
+            const queLeFalta = limpiar(tds[5]?.textContent) || '';
+
+            // Regla Flag: si NO contiene "al día" -> flag = texto de lo que falta; si "al día" -> vacío
+            let flag = '';
+            if (!queLeFalta.toLowerCase().includes('al día')) {
+              flag = queLeFalta;
+            }
+
+            equipo.push({ nombre, horas_aprobadas: horasAprobadas, no_aprobadas: noAprobadas, flag });
+          }
+        });
+      }
+
+      return { asignaciones, equipo };
     });
 
-    console.log(`Encontrados ${miembros.length} miembros del equipo.`);
-    if (miembros.length > 0) console.log('Ejemplo:', JSON.stringify(miembros[0], null, 2));
+    // ---- Cruce de datos: asignar Supervisor (tabla 1) a cada miembro (tabla 2) ----
+    const supervisorPorNombre = new Map();
+    datos.asignaciones.forEach((a) => {
+      if (a.nombre && a.supervisor) {
+        supervisorPorNombre.set(a.nombre.toLocaleLowerCase(), a.supervisor);
+      }
+    });
+
+    const registros = datos.equipo.map((m) => {
+      const supervisor = supervisorPorNombre.get(m.nombre.toLocaleLowerCase()) || 'Sin supervisor';
+      return {
+        nombre: m.nombre,
+        horas_aprobadas: m.horas_aprobadas,
+        no_aprobadas: m.no_aprobadas,
+        supervisor,
+        flag: m.flag
+      };
+    });
+
+    console.log(`📊 Asignaciones: ${datos.asignaciones.length} · Miembros del equipo: ${registros.length}`);
+    if (registros.length > 0) {
+      console.log('Ejemplo:', JSON.stringify(registros[0], null, 2));
+    }
+
+    if (registros.length === 0) {
+      console.warn('⚠️ No se encontraron filas en la tabla "Su equipo". No se hará upsert.');
+      return;
+    }
+
+    // ---- Upsert en Supabase (match por nombre, sin duplicar) ----
+    console.log(`→ Escribiendo ${registros.length} registros en "${TABLA_DESTINO}" (match por nombre)...`);
+    const { data, error } = await supabase
+      .from(TABLA_DESTINO)
+      .upsert(registros, { onConflict: 'nombre' });
+
+    if (error) {
+      throw new Error(`Error en upsert: ${error.message}`);
+    }
+    console.log('✅ Sincronización completada correctamente.');
 
   } catch (error) {
-    console.error('Error durante la navegación:', error);
+    console.error('❌ Error durante la sincronización:', error.message);
     process.exit(1);
   } finally {
     await browser.close();
   }
-})().catch((e) => {
+}
+
+scrape().catch((e) => {
   console.error('Error fatal:', e);
   process.exit(1);
 });

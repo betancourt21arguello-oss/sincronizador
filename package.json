@@ -1,18 +1,14 @@
 {
   "name": "sincronizador",
   "version": "1.0.0",
-  "description": "",
+  "description": "Scraper automatizado para EmpowerLink BPO con Playwright y Supabase",
   "main": "index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "start": "node index.js"
   },
-  "keywords": [],
-  "author": "",
-  "license": "ISC",
-  "type": "commonjs",
   "dependencies": {
-    "@supabase/supabase-js": "^2.112.3",
-    "dotenv": "^17.4.2",
-    "playwright": "^1.62.1"
+    "@supabase/supabase-js": "^2.45.0",
+    "dotenv": "^16.4.5",
+    "playwright": "^1.47.0"
   }
 }
