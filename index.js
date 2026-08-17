@@ -27,6 +27,37 @@ function limpiar(texto = '') {
   return texto.replace(/\s+/g, ' ').trim();
 }
 
+// --- Cerrar el banner de cookies (Elfsight Cookie Consent) si aparece ---
+// El widget usa #el-ck-banner como contenedor y #ck1-ok como botón de aceptar.
+async function cerrarCookies(page) {
+  const banner = page.locator('#el-ck-banner');
+  const visible = await banner.count() > 0 && await banner.isVisible().catch(() => false);
+  if (!visible) return;
+
+  console.log('→ Banner de cookies detectado, cerrándolo...');
+
+  // Botón de aceptar del widget Elfsight Cookie Consent
+  const btnAceptar = page.locator('#ck1-ok, #ck1-ok button, button#ck1-ok').first();
+  if (await btnAceptar.count() > 0) {
+    await btnAceptar.click({ timeout: 5000 }).catch(() => {});
+  } else {
+    // Fallback: cualquier botón dentro del banner
+    const btnFallback = banner.locator('button').first();
+    if (await btnFallback.count() > 0) {
+      await btnFallback.click({ timeout: 5000 }).catch(() => {});
+    }
+  }
+
+  // Esperar a que el banner desaparezca (oculto o eliminado del DOM)
+  await page.waitForFunction(
+    () => {
+      const b = document.querySelector('#el-ck-banner');
+      return !b || b.offsetParent === null || getComputedStyle(b).display === 'none';
+    },
+    { timeout: 10000 }
+  ).catch(() => {});
+}
+
 // --- Login robusto: navega y, si aparece el formulario, inicia sesión ---
 async function login(page) {
   console.log('→ Navegando al dashboard...');
@@ -34,6 +65,9 @@ async function login(page) {
 
   // Esperar un poco a que la app decida si muestra login o dashboard
   await page.waitForTimeout(2500);
+
+  // Cerrar el banner de cookies antes de interactuar con el login
+  await cerrarCookies(page);
 
   const tienePassword = await page.locator('input[type="password"]').count();
   if (tienePassword > 0) {
@@ -53,7 +87,8 @@ async function login(page) {
     ).first();
 
     if (await btn.count() > 0) {
-      await btn.click();
+      // force: true evita que el banner residual intercepte el clic
+      await btn.click({ force: true });
     } else {
       await passInput.press('Enter');
     }
