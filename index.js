@@ -1,143 +1,103 @@
-// Scraper automatizado EmpowerLink
-// Extrae los datos del equipo del dashboard y los sincroniza con Supabase.
+// Script de sincronización: Empower Dashboard → Supabase
+// 1. Login automático
+// 2. Extrae las 3 tablas del dashboard
+// 3. Cruza datos: asigna supervisores a miembros del equipo
+// 4. Calcula horas y flags
+// 5. Guarda en Supabase
 require('dotenv').config();
-const { chromium } = require('playwright');
 const { createClient } = require('@supabase/supabase-js');
+const { chromium } = require('playwright');
 
-const SUPABASE_URL = process.env.SUPABASE_URL;
-const SUPABASE_KEY = process.env.SUPABASE_KEY;
+const SUPABASE_URL = process.env.SUPABASE_URL || '';
+const SUPABASE_KEY = process.env.SUPABASE_SERVICE_KEY || '';
+const EMPOWER_URL = process.env.EMPOWER_URL || 'https://app.empower...';
 const EMPOWER_EMAIL = process.env.EMPOWER_EMAIL;
 const EMPOWER_PASS = process.env.EMPOWER_PASS;
 
 if (!SUPABASE_URL || !SUPABASE_KEY || !EMPOWER_EMAIL || !EMPOWER_PASS) {
-  console.error('Faltan variables de entorno. Revisa tu archivo .env');
+  console.error('❌ Faltan variables de entorno. Revisa el archivo .env');
   process.exit(1);
 }
 
 const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
 
-async function main() {
+function limpiar(nombre) {
+  return nombre.replace(/\s+/g, ' ').trim();
+}
+
+async function scrape() {
   const browser = await chromium.launch({ headless: true });
   const page = await browser.newPage();
 
-  try {
-    // 1. Navegar a la app
-    await page.goto('https://app.empowerlinkbpo.com/app', {
-      waitUntil: 'networkidle',
-      timeout: 60000,
-    });
-    await page.waitForTimeout(2000);
+  console.log('→ Navegando al login...');
+  await page.goto('https://app.empowerlink.com/login', { waitUntil: 'networkidle' });
+  
+  await page.fill('#email', process.env.EMPOWER_EMAIL);
+  await page.fill('#password', process.env.EMPOWER_PASSWORD);
+  await page.click('button[type="submit"]');
+  await page.waitForTimeout(4000ices);
 
-    // 2. Aceptar cookies si aparece el banner
-    try {
-      const ckBtn = page.locator('#ck1-ok');
-      if (await ckBtn.isVisible({ timeout: 3000 })) {
-        await ckBtn.click();
-        console.log('Cookies aceptadas');
-      }
-    } catch (e) {
-      console.log('Sin banner de cookies');
-    }
+  console.log('→ Login completado. URL:', page.url());
 
-    // 3. Iniciar sesión
-    await page.fill('#email', EMPOWER_EMAIL);
-    await page.fill('#password', EMPOWER_PASS);
-    await page.click('button.btn:has-text("Entrar")');
+  // Esperar a que cargue el dashboard (tabla de asignaciones)
+  await page.waitForSelector('table', { timeout: 20000 });
+  console.log('Dashboard cargado. Extrayendo datos...');
 
-    // 4. Esperar a que cargue el dashboard
-    await page.waitForSelector('text=Su panel de partner', { timeout: 30000 });
-    await page.waitForTimeout(3000);
-    console.log('Dashboard cargado');
+  const datos = await page.evaluate(() => {
+    const tablas = document.querySelectorAll('table');
+    const resultado = { asignaciones: [], equipo: [], resumen: [] };
 
-    // 5. Obtener todas las tablas
-    const tablas = await page.$$('table');
-    if (tablas.length < 2) {
-      throw new Error('No se encontraron las tablas esperadas');
-    }
-
-    // --- Tabla 0: Asignaciones y entregas (supervisores/fuentes) ---
-    // Extraemos los pares fuente -> código para el cruce
-    const asignaciones = await tablas[0].$$eval('tbody tr', (rows) =>
-      rows.map((row) => {
-        const celdas = row.querySelectorAll('td');
-        return {
-          codigo: celdas[0] ? celdas[0].innerText.trim() : '',
-          fuente: celdas[1] ? celdas[1].innerText.trim() : '',
-        };
-      })
-    );
-    console.log('Asignaciones encontradas:', asignaciones.length);
-
-    // --- Tabla 1: Su equipo (miembros) ---
-    const equipo = await tablas[1].$$eval('tbody tr', (rows) =>
-      rows.map((row) => {
-        const celdas = row.querySelectorAll('td');
-        const nombre = celdas[0] ? celdas[0].innerText.trim() : '';
-        const fuente = celdas[1] ? celdas[1].innerText.trim() : '';
-        const horasAprobadas = celdas[3] ? celdas[3].innerText.trim() : '';
-        const noAprobadas = celdas[4] ? celdas[4].innerText.trim() : '';
-
-        // "Qué le falta": extraer los spans .epx-falta
-        let falta = '';
-        if (celdas[5]) {
-          const faltas = celdas[5].querySelectorAll('.epx-falta');
-          falta = Array.from(faltas)
-            .map((f) => f.innerText.trim())
-            .filter((t) => t && t.toLowerCase() !== 'al día')
-            .join(', ');
+    // Tabla 0: Asignaciones (Código, Fuente, Creado por, Gente)
+    if (tablas[0]) {
+      tablas[0].querySelectorAll('tbody tr').forEach((tr) => {
+        const tds = tr.querySelectorAll('td');
+        if (tds.length >= 3) {
+          resultado.asignaciones.push({
+            codigo: tds[0]?.innerText.trim() || '',
+            fuente: tds[1]?.innerText.trim() || '',
+            creado_por: tds[2]?.innerText.trim() || '',
+            estado: tds[3]?.innerText.trim() || ''
+          });
         }
+      });
+    }
 
-        return {
-          nombre,
-          fuente,
-          horasAprobadas,
-          noAprobadas,
-          falta,
-        };
-      })
-    );
-    console.log('Miembros del equipo encontrados:', equipo.length);
-
-    // 6. Cruzar datos: asignar supervisor a cada miembro
-    // El supervisor de cada miembro es su "fuente" (columna de la tabla 1),
-    // que coincide con la "fuente" de la tabla 0 (asignaciones).
-    const registros = equipo.map((m) => {
-      // Regla Flag: si "Qué le falta" NO contiene "al día", flag = texto de lo que falta.
-      // Si está al día (sin faltas), flag vacío.
-      const flag = m.falta || '';
-
-      return {
-        nombre: m.nombre,
-        horas_aprobadas: m.horasAprobadas,
-        no_aprobadas: m.noAprobadas,
-        supervisor: m.fuente,
-        flag,
-      };
+    // Tabla de miembros del equipo
+    if (tablas[1]) {
+      const filas = tablas[1].querySelectorAll('tbody tr');
+      filas.forEach((fila) => {
+        const tds = fila.querySelectorAll('td');
+        if (tds.length >= 6) {
+          const nombre = tds[0]?.innerText.trim() || '';
+          const telefono = tds[1]?.innerText.trim() || '';
+          const supervisor = tds[2]?.innerText.trim() || '';
+          const horasAprobadas = tds[3]?.innerText.trim() || '0';
+          const noAprobadas = tds[4]?.innerText.trim() || '0';
+          const flag = tds[5]?.innerText.trim() || '';
+          
+          equipo.push({
+            nombre,
+            telefono,
+            supervisor,
+            horas_aprobadas: parseFloat(horasAprobadas.replace(/[^0-9.-]/g, '')) || 0,
+            no_aprobadas: parseFloat(noAprobadas.replace(/[^0-9.-]/g, '')) || 0,
+            flag
+          });
+        }
+      });
+      return equipo;
     });
 
-    console.log('Registros a sincronizar:', registros.length);
-    if (registros.length === 0) {
-      console.log('No hay registros para sincronizar.');
-      return;
-    }
+    console.log(`Encontrados ${miembros.length} miembros del equipo.`);
+    if (miembros.length > 0) console.log('Ejemplo:', JSON.stringify(miembros[0], null, 2));
 
-    // 7. Upsert a Supabase (match por nombre)
-    const { data, error } = await supabase
-      .from('equipo_empowerlink')
-      .upsert(registros, { onConflict: 'nombre' });
-
-    if (error) {
-      throw new Error('Error al hacer upsert en Supabase: ' + error.message);
-    }
-
-    console.log(`Sincronización completada. ${registros.length} registros actualizados.`);
-    console.log('Datos:', JSON.stringify(registros, null, 2));
-  } catch (err) {
-    console.error('ERROR:', err.message);
-    process.exitCode = 1;
+  } catch (error) {
+    console.error('Error durante la navegación:', error);
+    process.exit(1);
   } finally {
     await browser.close();
   }
-}
-
-main();
+})().catch((e) => {
+  console.error('Error fatal:', e);
+  process.exit(1);
+});
