@@ -1,0 +1,36 @@
+name: Scraper EmpowerLink
+
+on:
+  schedule:
+    # Cada hora entre 6:00 AM y 10:00 PM hora de Venezuela (UTC-4)
+    # 6 AM VZ = 10 UTC ... 10 PM VZ = 02 UTC (día siguiente)
+    - cron: '0 10-23,0-2 * * *'
+  workflow_dispatch:
+
+jobs:
+  scrape:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout del repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Node.js 18
+        uses: actions/setup-node@v4
+        with:
+          node-version: 18
+          cache: npm
+
+      - name: Instalar dependencias
+        run: npm ci
+
+      - name: Instalar navegador de Playwright
+        run: npx playwright install --with-deps chromium
+
+      - name: Ejecutar el scraper
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          EMPOWER_EMAIL: ${{ secrets.EMPOWER_EMAIL }}
+          EMPOWER_PASS: ${{ secrets.EMPOWER_PASS }}
+        run: node index.js
