@@ -184,6 +184,7 @@ async function scrape() {
           const tds = tr.querySelectorAll('td');
           if (tds.length >= 6) {
             const nombre = tds[0]?.textContent.trim() || '';
+            const fuente = limpiar(tds[1]?.textContent) || '';
             const horasAprobadas = limpiar(tds[3]?.textContent) || '0';
             const noAprobadas = limpiar(tds[4]?.textContent) || '0';
 
@@ -211,7 +212,7 @@ async function scrape() {
               flag = textoFalta;
             }
 
-            datos.equipo.push({ nombre, horas_aprobadas: horasAprobadas, no_aprobadas: noAprobadas, flag });
+            datos.equipo.push({ nombre, fuente, horas_aprobadas: horasAprobadas, no_aprobadas: noAprobadas, flag });
           }
         });
       }
@@ -231,6 +232,7 @@ async function scrape() {
       const supervisor = supervisorPorNombre.get(m.nombre.toLocaleLowerCase()) || 'Sin supervisor';
       return {
         nombre: m.nombre,
+        fuente: m.fuente,
         horas_aprobadas: m.horas_aprobadas,
         no_aprobadas: m.no_aprobadas,
         supervisor,

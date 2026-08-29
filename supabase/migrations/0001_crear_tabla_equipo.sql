@@ -4,7 +4,8 @@ CREATE TABLE IF NOT EXISTS equipo_empowerlink (
   horas_aprobadas TEXT,
   no_aprobadas TEXT,
   supervisor TEXT,
-  flag TEXT
+  flag TEXT,
+  fuente TEXT
 );
 
 -- Índice opcional para búsquedas por supervisor
