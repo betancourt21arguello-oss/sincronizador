@@ -5,6 +5,9 @@ on:
     # Cada hora entre 6:00 AM y 10:00 PM hora de Venezuela (UTC-4)
     # 6 AM VZ = 10 UTC ... 10 PM VZ = 02 UTC (día siguiente)
     - cron: '0 10-23,0-2 * * *'
+    # Snapshot diario: 8:00 PM hora de Venezuela (UTC-4)
+    # 8 PM VZ = 00:00 UTC (medianoche)
+    - cron: '0 0 * * *'
   workflow_dispatch:
 
 jobs:
@@ -34,3 +37,30 @@ jobs:
           EMPOWER_EMAIL: ${{ secrets.EMPOWER_EMAIL }}
           EMPOWER_PASS: ${{ secrets.EMPOWER_PASS }}
         run: node index.js
+
+  # Snapshot diario de equipo_empowerlink → equipo_snapshot
+  # Se ejecuta a las 00:00 UTC (= 8:00 PM hora Caracas / UTC-4)
+  # Requiere la tabla equipo_snapshot creada por la migración 0003.
+  # Si pg_cron está habilitado en Supabase, este job es redundante pero no
+  # problemático (la función SQL es idempotente).
+  snapshot:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout del repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Instalar dependencias
+        run: npm install
+
+      - name: Tomar snapshot de equipo_empowerlink
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+        run: node snapshot.js
