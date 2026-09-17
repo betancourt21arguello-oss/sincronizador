@@ -16,9 +16,9 @@ const NOMBRE_FIRMA = process.env.NOMBRE_FIRMA || ''; // opcional: por si el nomb
 const HEADLESS = process.env.HEADLESS === 'true';
 const SOLO = process.env.SOLO || ''; // ej: SOLO=asesor004 para probar un solo correo
 
-// --- Correos a procesar: asesor004 hasta asesor010 (7 instancias) ---
+// --- Correos a procesar: asesor004 hasta asesor011 (8 instancias) ---
 let CORREOS = [];
-for (let i = 4; i <= 10; i++) {
+for (let i = 4; i <= 11; i++) {
   CORREOS.push(`asesor${String(i).padStart(3, '0')}@bypsolutionsbpo.com`);
 }
 if (SOLO) CORREOS = CORREOS.filter((c) => c.startsWith(SOLO));
@@ -67,22 +67,28 @@ async function login(page, email) {
   console.log(`→ Iniciando sesión con ${email} ...`);
   await page.click('#btnLogin');
 
-  // La app redirige sola según paso_onboarding (capacitacion.html).
-  // Si no redirige, buscamos un botón/enlace "Continuar" en el panel.
+  // La app redirige sola según el paso de la cuenta: puede ir a capacitacion.html
+  // (onboarding con las 7 lecciones), a examen.html (capacitación ya hecha) o
+  // directamente a firma.html (capacitación y examen ya completados).
   try {
-    await page.waitForURL(/capacitacion\.html/, { timeout: 25000 });
+    await page.waitForURL(/capacitacion\.html|examen\.html|firma\.html/, { timeout: 25000 });
   } catch (e) {
-    console.log('→ No redirigió solo; buscando botón "Continuar" en el panel...');
+    console.log('→ No redirigió solo; buscando botón "Continuar"...');
     const btn = page.locator('a:has-text("ontinuar"), button:has-text("ontinuar")').first();
     if ((await btn.count()) > 0 && (await btn.isVisible().catch(() => false))) {
       await btn.click({ timeout: 5000 }).catch(() => {});
-      await page.waitForURL(/capacitacion\.html/, { timeout: 25000 }).catch(() => {});
+      await page.waitForURL(/capacitacion\.html|examen\.html|firma\.html/, { timeout: 25000 }).catch(() => {});
     }
   }
-  if (!page.url().includes('capacitacion.html')) {
-    throw new Error(`No llegó a capacitacion.html (está en: ${page.url()}). Revisa el paso de onboarding de esta cuenta.`);
+  let destino = null;
+  if (page.url().includes('examen.html')) destino = 'examen';
+  else if (page.url().includes('capacitacion.html')) destino = 'capacitacion';
+  else if (page.url().includes('firma.html')) destino = 'firma';
+  if (!destino) {
+    throw new Error(`No llegó a capacitacion.html/examen.html/firma.html (está en: ${page.url()}). Revisa el paso de onboarding de esta cuenta.`);
   }
-  console.log('✓ En capacitacion.html');
+  console.log(`✓ En ${destino}.html`);
+  return destino;
 }
 
 // --- Marcar las 7 lecciones "Lo entendí" y continuar al examen ---
@@ -197,8 +203,28 @@ async function responderPregunta(page, numero) {
     await page.click(`#razonWrap .rop[data-c="${razon}"]`);
   }
 
-  // Esperar feedback y pulsar Siguiente / Ver resultado
-  await page.waitForSelector('#fb.show', { timeout: 15000 });
+  // Esperar feedback o, en la última pregunta, el resultado directamente.
+  const cual = await page
+    .waitForFunction(
+      () => {
+        if (document.querySelector('#fb.show')) return 'fb';
+        if (document.querySelector('#result.show')) return 'result';
+        return null;
+      },
+      { timeout: 25000 }
+    )
+    .then((h) => h.jsonValue())
+    .catch(() => null);
+
+  // Si la última respuesta mostró el resultado directamente, terminamos aquí.
+  if (cual === 'result') {
+    console.log('   Resultado del examen mostrado (última respuesta, sin feedback).');
+    return true;
+  }
+  if (cual !== 'fb') {
+    throw new Error('Ni feedback ni resultado aparecieron tras responder la pregunta.');
+  }
+
   const textoBtn = (await page.locator('#qnext').textContent()) || '';
   const esUltima = textoBtn.includes('Ver resultado');
   await page.click('#qnext');
@@ -226,9 +252,20 @@ async function responderPregunta(page, numero) {
 
 // --- Hacer todo el examen (10 preguntas) y entrar a firma.html ---
 async function hacerExamen(page) {
-  for (let i = 1; i <= 10; i++) {
-    const ultima = await responderPregunta(page, i);
-    if (ultima) break;
+  // Si la cuenta ya tiene el examen terminado, el quiz no está activo y se
+  // muestra directamente el resultado con el enlace a la firma.
+  const quizVisible = await page
+    .waitForSelector('#quiz video', { timeout: 8000, state: 'visible' })
+    .then(() => true)
+    .catch(() => false);
+
+  if (quizVisible) {
+    for (let i = 1; i <= 10; i++) {
+      const ultima = await responderPregunta(page, i);
+      if (ultima) break;
+    }
+  } else {
+    console.log('→ No hay quiz activo; el examen ya está terminado. Ir a la firma.');
   }
 
   // En el resultado: esperar el enlace "Continuar a la firma" (aparece tras guardar)
@@ -360,7 +397,39 @@ async function hacerFirma(page, email) {
 }
 
 // --- Pausa humana: pedir el código por terminal y verificarlo ---
+// Soporta tres modos (el primero que aplique):
+//  1) env OTP_CODE  -> usa el código directamente (modo no interactivo / CI).
+//  2) stdin no TTY  -> lee el código de ./otp.txt (se borra al leerlo). Útil para
+//     lanzar el script en background y pegar el código cuando llegue por correo.
+//  3) stdin TTY     -> readline clásico (comportamiento original, interactivo).
 function preguntarCodigo(rl, email) {
+  const envCode = (process.env.OTP_CODE || '').trim();
+  if (envCode) {
+    console.log(`→ Usando código OTP desde la variable de entorno OTP_CODE.`);
+    return Promise.resolve(envCode);
+  }
+  if (!process.stdin.isTTY) {
+    const fs = require('fs');
+    const path = require('path');
+    const file = path.resolve(process.cwd(), 'otp.txt');
+    console.log(`→ Ejecución no interactiva: escribe el código OTP en ${file}`);
+    console.log('   (el script reintenta la lectura cada 2 s hasta que el archivo exista)');
+    return new Promise((resolve) => {
+      const poll = () => {
+        if (fs.existsSync(file)) {
+          const raw = fs.readFileSync(file, 'utf8').trim();
+          if (raw) {
+            try { fs.unlinkSync(file); } catch (e) { /* ignore */ }
+            console.log(`→ Código OTP leído desde ${file}.`);
+            resolve(raw);
+            return;
+          }
+        }
+        setTimeout(poll, 2000);
+      };
+      poll();
+    });
+  }
   return new Promise((resolve) => {
     rl.question(`\n🔑 Ingresa el código de verificación para ${email}: `, (ans) => resolve(ans.trim()));
   });
@@ -409,9 +478,18 @@ async function procesarCorreo(browser, rl, email) {
   const page = await context.newPage();
 
   try {
-    await login(page, email);
-    await hacerCapacitacion(page);
-    await hacerExamen(page);
+    const salto = await login(page, email); // 'capacitacion' | 'examen' | 'firma'
+    if (salto === 'capacitacion') {
+      await hacerCapacitacion(page);
+      await hacerExamen(page);
+    } else if (salto === 'examen') {
+      // La cuenta salta directo a examen.html (capacitación ya realizada).
+      console.log('→ Ya en examen.html; la capacitación está completa. Se hace el examen.');
+      await hacerExamen(page);
+    } else {
+      // 'firma': capacitación y examen ya completados; solo falta firmar.
+      console.log('→ Ya en firma.html; el examen está completado. Se hace solo la firma.');
+    }
     await hacerFirma(page, email);
 
     const resultado = await verificarCodigo(page, rl, email);
