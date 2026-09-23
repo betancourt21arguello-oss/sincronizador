@@ -3,10 +3,12 @@
 // 2. Extrae las tablas del dashboard ("Asignaciones y entregas" y "Su equipo")
 // 3. Cruza datos: asigna el Supervisor (tabla 1) a cada miembro del Equipo (tabla 2)
 // 4. Calcula el Flag según la regla "al día"
-// 5. Hace upsert en Supabase (match por nombre) sin duplicar
+// 5. Deduplica por nombre (PostgreSQL rechaza un upsert que toque la misma
+//    fila dos veces dentro de un mismo lote) y escribe en Supabase sin duplicar
 require('dotenv').config();
 const { createClient } = require('@supabase/supabase-js');
 const { chromium } = require('playwright');
+const { limpiar, prepararRegistros } = require('./dedupe');
 
 const SUPABASE_URL = process.env.SUPABASE_URL || '';
 const SUPABASE_KEY = process.env.SUPABASE_KEY || '';
@@ -23,8 +25,51 @@ if (!SUPABASE_URL || !SUPABASE_KEY || !EMPOWER_EMAIL || !EMPOWER_PASS) {
 
 const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
 
-function limpiar(texto = '') {
-  return texto.replace(/\s+/g, ' ').trim();
+// --- Upsert por lotes: cada lote llega ya sin nombres repetidos (dedupe.js).
+//     Si un lote falla, se reintenta fila por fila para que un solo registro
+//     problemático no tumbe toda la sincronización (el workflow de GitHub
+//     Actions terminaría con exit code 1). ---
+const TAMANO_LOTE = 200;
+
+async function upsertPorLotes(filas) {
+  let escritos = 0;
+  let errores = 0;
+
+  for (let i = 0; i < filas.length; i += TAMANO_LOTE) {
+    const lote = filas.slice(i, i + TAMANO_LOTE);
+    const { error } = await supabase
+      .from(TABLA_DESTINO)
+      .upsert(lote, { onConflict: 'nombre' });
+
+    if (!error) {
+      escritos += lote.length;
+      continue;
+    }
+
+    const numeroLote = Math.floor(i / TAMANO_LOTE) + 1;
+    console.warn(`⚠️ El lote ${numeroLote} falló (${error.message}). Reintentando fila por fila...`);
+
+    for (const fila of lote) {
+      const { error: errorFila } = await supabase
+        .from(TABLA_DESTINO)
+        .upsert(fila, { onConflict: 'nombre' });
+
+      if (errorFila) {
+        errores++;
+        console.error(`   ❌ ${fila.nombre}: ${errorFila.message}`);
+      } else {
+        escritos++;
+      }
+    }
+  }
+
+  if (errores > 0) {
+    console.warn(`⚠️ ${errores} registro(s) no se pudieron escribir.`);
+  }
+  if (escritos === 0) {
+    throw new Error('No se pudo escribir ningún registro en Supabase.');
+  }
+  return escritos;
 }
 
 // --- Cerrar el banner de cookies (Elfsight Cookie Consent) si aparece ---
@@ -223,20 +268,22 @@ async function scrape() {
     // ---- Cruce de datos: asignar Supervisor (tabla 1) a cada miembro (tabla 2) ----
     const supervisorPorNombre = new Map();
     datos.asignaciones.forEach((a) => {
-      if (a.nombre && a.supervisor) {
-        supervisorPorNombre.set(a.nombre.toLocaleLowerCase(), a.supervisor);
+      const nombre = limpiar(a.nombre);
+      if (nombre && a.supervisor) {
+        supervisorPorNombre.set(nombre.toLocaleLowerCase(), limpiar(a.supervisor));
       }
     });
 
     const registros = datos.equipo.map((m) => {
-      const supervisor = supervisorPorNombre.get(m.nombre.toLocaleLowerCase()) || 'Sin supervisor';
+      const nombre = limpiar(m.nombre);
+      const supervisor = supervisorPorNombre.get(nombre.toLocaleLowerCase()) || 'Sin supervisor';
       return {
-        nombre: m.nombre,
-        fuente: m.fuente,
-        horas_aprobadas: m.horas_aprobadas,
-        no_aprobadas: m.no_aprobadas,
+        nombre,
+        fuente: limpiar(m.fuente),
+        horas_aprobadas: limpiar(m.horas_aprobadas),
+        no_aprobadas: limpiar(m.no_aprobadas),
         supervisor,
-        flag: m.flag
+        flag: limpiar(m.flag)
       };
     });
 
@@ -250,16 +297,35 @@ async function scrape() {
       return;
     }
 
-    // ---- Upsert en Supabase (match por nombre, sin duplicar) ----
-    console.log(`→ Escribiendo ${registros.length} registros en "${TABLA_DESTINO}" (match por nombre)...`);
-    const { data, error } = await supabase
-      .from(TABLA_DESTINO)
-      .upsert(registros, { onConflict: 'nombre' });
+    // ---- Deduplicar por nombre antes de escribir ----
+    // PostgreSQL no permite que un mismo INSERT ... ON CONFLICT DO UPDATE toque
+    // la misma fila dos veces ("cannot affect row a second time"), así que el
+    // lote debe llegar sin nombres repetidos.
+    const { registros: filas, duplicados, sinNombre } = prepararRegistros(registros);
 
-    if (error) {
-      throw new Error(`Error en upsert: ${error.message}`);
+    if (sinNombre > 0) {
+      console.warn(`⚠️ ${sinNombre} fila(s) sin nombre descartada(s).`);
     }
-    console.log('✅ Sincronización completada correctamente.');
+    if (duplicados.length > 0) {
+      console.warn(`⚠️ ${duplicados.length} nombre(s) repetido(s) fusionado(s) en un solo registro:`);
+      duplicados.slice(0, 10).forEach((d) => {
+        const detalle = d.diferencias.length > 0 ? ` → ${d.diferencias.join(' | ')}` : '';
+        console.warn(`   · ${d.nombre} (x${d.veces + 1})${detalle}`);
+      });
+      if (duplicados.length > 10) {
+        console.warn(`   · … y ${duplicados.length - 10} nombre(s) más.`);
+      }
+    }
+
+    if (filas.length === 0) {
+      console.warn('⚠️ Tras deduplicar no quedaron registros para escribir.');
+      return;
+    }
+
+    // ---- Upsert en Supabase (match por nombre, sin duplicar) ----
+    console.log(`→ Escribiendo ${filas.length} registros en "${TABLA_DESTINO}" (match por nombre)...`);
+    const escritos = await upsertPorLotes(filas);
+    console.log(`✅ Sincronización completada: ${escritos}/${filas.length} registros escritos.`);
 
   } catch (error) {
     console.error('❌ Error durante la sincronización:', error.message);

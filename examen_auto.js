@@ -1,5 +1,5 @@
 // Automatización de examen + firma para EmpowerLink BPO
-// 1. Login con cada correo (asesor004..asesor010)
+// 1. Login con cada correo (asesor004..asesor012)
 // 2. Marca las 7 lecciones "Lo entendí" y continúa al examen
 // 3. Responde las 10 preguntas del examen (según el video que aparezca)
 // 4. Continúa a la firma, acepta el consentimiento, firma en el canvas
@@ -16,12 +16,13 @@ const NOMBRE_FIRMA = process.env.NOMBRE_FIRMA || ''; // opcional: por si el nomb
 const HEADLESS = process.env.HEADLESS === 'true';
 const SOLO = process.env.SOLO || ''; // ej: SOLO=asesor004 para probar un solo correo
 
-// --- Correos a procesar: asesor004 hasta asesor011 (8 instancias) ---
+// --- Correos a procesar: asesor004 hasta asesor012 (9 instancias) ---
 let CORREOS = [];
-for (let i = 4; i <= 11; i++) {
+for (let i = 4; i <= 12; i++) {
   CORREOS.push(`asesor${String(i).padStart(3, '0')}@bypsolutionsbpo.com`);
 }
 if (SOLO) CORREOS = CORREOS.filter((c) => c.startsWith(SOLO));
+if (CORREOS.length === 0 && SOLO) CORREOS = [`${SOLO}@bypsolutionsbpo.com`];
 
 // --- Respuestas correctas del examen (por nombre de archivo del video) ---
 // La página deriva la razón con /mala-([a-z]+)/ sobre el archivo:

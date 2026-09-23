@@ -6,7 +6,8 @@
   "scripts": {
     "start": "node index.js",
     "snapshot": "node snapshot.js",
-    "examenes": "node examen_auto.js"
+    "examenes": "node examen_auto.js",
+    "test": "node dedupe.test.js"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.45.0",
