@@ -1,20 +1,32 @@
 // =============================================================================
-// dedupe.js — Normalización y deduplicación de registros antes del upsert
+// dedupe.js — Normalización de los registros del equipo antes de Supabase
 // =============================================================================
-// PostgreSQL no permite que un mismo comando INSERT ... ON CONFLICT DO UPDATE
-// afecte la misma fila dos veces:
+// 1) prepararRegistros(): limpia y fusiona nombres repetidos.  PostgreSQL no
+//    permite que un mismo comando INSERT ... ON CONFLICT DO UPDATE afecte la
+//    misma fila dos veces:
 //
-//   ERROR: ON CONFLICT DO UPDATE command cannot affect row a second time
+//      ERROR: ON CONFLICT DO UPDATE command cannot affect row a second time
 //
-// Ese error (código 21000) aparece cuando el lote lleva dos filas con el mismo
-// "nombre", que es la clave primaria de equipo_empowerlink.  El dashboard a
-// veces lista a la misma persona en más de una fila (por ejemplo, una por
-// "fuente"), así que antes de escribir hay que fusionar los repetidos en un
-// único registro.
+//    Ese error (código 21000) aparece cuando el lote lleva dos filas con el
+//    mismo "nombre", que es la clave primaria de equipo_empowerlink.  El
+//    dashboard a veces lista a la misma persona en más de una fila.
+// 2) calcularFlag(): arma el flag a partir de los chips de "Qué le falta"
+//    (capacitación, examen, firma, datos bancarios); vacío = al día.
+// 3) calcularAusentes(): decide qué filas viejas se pueden borrar cuando ya no
+//    aparecen en el dashboard, con bloqueo de seguridad si la corrida vino
+//    incompleta.
 // =============================================================================
 
 // Columnas de equipo_empowerlink que sincroniza el scraper
 const CAMPOS = ['fuente', 'horas_aprobadas', 'no_aprobadas', 'supervisor', 'flag'];
+
+// Pendientes que muestra el dashboard en la columna "Qué le falta"
+// (un <span class="epx-falta"> por cada uno; "al día" = nada pendiente)
+const FALTANTES_CONOCIDOS = ['capacitación', 'examen', 'firma', 'datos bancarios'];
+
+// Límites de seguridad de la limpieza de filas ausentes
+const MIN_FILAS_PARA_PURGAR = 10; // menos filas que esto = scrape sospechoso
+const RATIO_MINIMO_PURGA = 0.5;   // si desapareció más de la mitad, se aborta
 
 // Colapsa espacios y recorta el texto (misma limpieza que aplica el scraper)
 function limpiar(texto = '') {
@@ -75,6 +87,9 @@ function prepararRegistros(registros = []) {
       duplicado.diferencias.push(`${campo}: "${previo[campo]}" vs "${registro[campo]}"`);
       if (!previo[campo] && registro[campo]) previo[campo] = registro[campo];
     }
+    // El flag es acumulativo: si una fila trae unos pendientes y otra fila trae
+    // otros, se unen para no perder ninguno ("firma" + "datos bancarios").
+    previo.flag = unirFlags(previo.flag, registro.flag);
     repetidos.set(clave, duplicado);
   }
 
@@ -85,4 +100,138 @@ function prepararRegistros(registros = []) {
   };
 }
 
-module.exports = { CAMPOS, limpiar, claveDe, prepararRegistros };
+// ---------------------------------------------------------------------------
+// Flag: qué le falta a cada persona
+// ---------------------------------------------------------------------------
+
+function escaparRegex(texto = '') {
+  return String(texto).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+// Posición de un pendiente en el orden en que los muestra el dashboard
+function posicionFaltante(item = '') {
+  const idx = FALTANTES_CONOCIDOS.indexOf(limpiar(item).toLocaleLowerCase());
+  return idx === -1 ? FALTANTES_CONOCIDOS.length : idx;
+}
+
+// Deja los pendientes en el orden del dashboard (capacitación → examen → firma
+// → datos bancarios); lo no reconocido va al final, en su orden original.
+function ordenarFaltantes(items = []) {
+  return [...items].sort((a, b) => posicionFaltante(a) - posicionFaltante(b));
+}
+
+/**
+ * Une varios flags en uno solo, sin repetir pendientes.
+ * Se usa al fusionar nombres repetidos: si una fila dice "firma" y la otra
+ * "datos bancarios", el resultado es "firma, datos bancarios" (nunca se pierde
+ * un pendiente).
+ */
+function unirFlags(...flags) {
+  const items = flags
+    .flatMap((flag) => limpiar(flag).split(','))
+    .map(limpiar)
+    .filter(Boolean);
+
+  return ordenarFaltantes([...new Set(items)]).join(', ');
+}
+
+/**
+ * Separa un texto de pendientes que venga todo junto.
+ * El dashboard pinta un chip por pendiente, pero si algún día cambia el layout
+ * y el texto llega pegado ("examenfirmadatos bancarios") se buscan los
+ * pendientes conocidos dentro del texto.
+ */
+function separarFaltantes(texto = '') {
+  const normalizado = limpiar(texto);
+  if (!normalizado) return '';
+
+  const patron = new RegExp(
+    [...FALTANTES_CONOCIDOS].sort((a, b) => b.length - a.length).map(escaparRegex).join('|'),
+    'gi'
+  );
+  const encontrados = (normalizado.match(patron) || []).map((t) => t.toLocaleLowerCase());
+
+  // Si no reconoce ningún pendiente, devuelve el texto tal cual (mejor eso que perderlo)
+  if (encontrados.length === 0) return normalizado;
+  return [...new Set(encontrados)].join(', ');
+}
+
+/**
+ * Calcula el Flag a partir de la celda "Qué le falta".
+ *
+ *   · Sin pendientes ("al día", celda vacía) → '' (string vacío)
+ *   · Con pendientes → lista exacta separada por comas:
+ *       "examen, firma, datos bancarios"
+ *       "capacitación"
+ *       "datos bancarios"
+ *
+ * @param {object} registro
+ *        { faltas: string[], texto_falta: string, al_dia: boolean }
+ */
+function calcularFlag({ faltas = [], texto_falta: texto = '', al_dia = false } = {}) {
+  const items = (Array.isArray(faltas) ? faltas : [])
+    .map(limpiar)
+    .filter((item) => item && !/^al\s*d[ií]a$/i.test(item));
+
+  if (items.length > 0) return ordenarFaltantes([...new Set(items)]).join(', ');
+
+  const textoLimpio = limpiar(texto);
+  if (al_dia || !textoLimpio || /^al\s*d[ií]a$/i.test(textoLimpio)) return '';
+
+  return separarFaltantes(textoLimpio);
+}
+
+// ---------------------------------------------------------------------------
+// Limpieza: filas que ya no aparecen en el dashboard
+// ---------------------------------------------------------------------------
+
+/**
+ * Calcula qué nombres de la tabla ya no están en la corrida actual.
+ * Bloquea la limpieza (devuelve ausentes = []) cuando la corrida trajo muy
+ * pocas filas: así una página a medio cargar o un login fallido no vacía la
+ * tabla completa.  La tabla de snapshots no se toca: el histórico se conserva.
+ *
+ * @param {string[]} existentes nombres que hay hoy en Supabase
+ * @param {string[]} actuales   nombres leídos del dashboard en esta corrida
+ * @param {{minimo?: number, ratio?: number}} opciones
+ * @returns {{ ausentes: string[], bloqueado: boolean, motivo: string }}
+ */
+function calcularAusentes(existentes = [], actuales = [], opciones = {}) {
+  const minimo = opciones.minimo ?? MIN_FILAS_PARA_PURGAR;
+  const ratio = opciones.ratio ?? RATIO_MINIMO_PURGA;
+
+  const presentes = new Set((actuales || []).map((n) => limpiar(n).toLocaleLowerCase()));
+  const ausentes = (existentes || []).filter((n) => !presentes.has(limpiar(n).toLocaleLowerCase()));
+
+  if (ausentes.length === 0) return { ausentes: [], bloqueado: false, motivo: '' };
+
+  if (presentes.size < minimo) {
+    return {
+      ausentes: [],
+      bloqueado: true,
+      motivo: `la corrida trajo ${presentes.size} nombre(s) (mínimo ${minimo})`
+    };
+  }
+  if (presentes.size < (existentes || []).length * ratio) {
+    return {
+      ausentes: [],
+      bloqueado: true,
+      motivo: `la corrida trajo ${presentes.size} de ${existentes.length} nombre(s) (menos del ${Math.round(ratio * 100)}%)`
+    };
+  }
+
+  return { ausentes, bloqueado: false, motivo: '' };
+}
+
+module.exports = {
+  CAMPOS,
+  FALTANTES_CONOCIDOS,
+  limpiar,
+  claveDe,
+  prepararRegistros,
+  calcularFlag,
+  separarFaltantes,
+  unirFlags,
+  ordenarFaltantes,
+  calcularAusentes
+};

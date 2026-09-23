@@ -1,7 +1,7 @@
 // Pruebas de dedupe.js — ejecutar con: npm test
 // Sin dependencias externas: usa el runner simple de abajo + assert de Node.
 const assert = require('node:assert/strict');
-const { CAMPOS, limpiar, prepararRegistros } = require('./dedupe');
+const { CAMPOS, limpiar, prepararRegistros, calcularFlag, calcularAusentes } = require('./dedupe');
 
 let pasadas = 0;
 function prueba(nombre, fn) {
@@ -82,6 +82,28 @@ prueba('completa campos vacíos sin pisar valores presentes', () => {
   });
 });
 
+prueba('fusiona flags repetidos sin perder pendientes', () => {
+  // Caso real: "Kevin Eduardo Ledezma Ortega" aparece dos veces en el dashboard
+  // con pendientes distintos en cada fila.
+  const { registros } = prepararRegistros([
+    { nombre: 'Kevin Eduardo Ledezma Ortega', flag: 'datos bancarios' },
+    { nombre: 'Kevin Eduardo Ledezma Ortega', flag: 'capacitación, examen, firma, datos bancarios' }
+  ]);
+  assert.equal(registros.length, 1);
+  assert.equal(registros[0].flag, 'capacitación, examen, firma, datos bancarios');
+});
+
+prueba('los pendientes quedan en el orden del dashboard', () => {
+  assert.equal(
+    calcularFlag({ faltas: ['datos bancarios', 'firma', 'examen'] }),
+    'examen, firma, datos bancarios'
+  );
+  assert.equal(
+    calcularFlag({ faltas: ['firma', 'capacitación'] }),
+    'capacitación, firma'
+  );
+});
+
 prueba('las filas solo llevan las columnas de la tabla', () => {
   const { registros } = prepararRegistros([
     { nombre: 'Albany Acosta', fuente: 'Daniela', extra: 'ignorado', horas_aprobadas: 2 }
@@ -107,6 +129,76 @@ prueba('un lote de 99 filas con repetidos queda sin nombres duplicados (seguro p
   assert.equal(new Set(registros.map((r) => r.nombre)).size, registros.length);
   assert.equal(duplicados.length, 10);
   assert.equal(duplicados.reduce((total, d) => total + d.veces, 0), 10);
+});
+
+prueba('flag: al día o vacío → sin flag', () => {
+  assert.equal(calcularFlag({ faltas: [], texto_falta: 'al día', al_dia: true }), '');
+  assert.equal(calcularFlag({ faltas: [], texto_falta: 'al día' }), '');   // sin el booleano
+  assert.equal(calcularFlag({ faltas: [], texto_falta: '', al_dia: false }), '');
+  assert.equal(calcularFlag({ faltas: ['al día'], texto_falta: 'al día' }), '');
+  assert.equal(calcularFlag({}), '');
+});
+
+prueba('flag: lista exactamente los pendientes de los chips', () => {
+  // Datos reales del dashboard (celda con varios <span class="epx-falta">)
+  assert.equal(
+    calcularFlag({ faltas: ['examen', 'firma', 'datos bancarios'], texto_falta: 'examenfirmadatos bancarios' }),
+    'examen, firma, datos bancarios'
+  );
+  assert.equal(
+    calcularFlag({ faltas: ['capacitación'], texto_falta: 'capacitación' }),
+    'capacitación'
+  );
+  assert.equal(
+    calcularFlag({ faltas: ['datos bancarios'], texto_falta: 'datos bancarios' }),
+    'datos bancarios'
+  );
+  assert.equal(
+    calcularFlag({ faltas: ['firma', 'firma', 'datos bancarios'], texto_falta: 'firmadat > bancarios' }),
+    'firma, datos bancarios' // sin repetidos
+  );
+});
+
+prueba('flag: soporta el texto pegado si un día cambia el layout', () => {
+  assert.equal(
+    calcularFlag({ texto_falta: 'capacitaciónexamenfirmadatos bancarios' }),
+    'capacitación, examen, firma, datos bancarios'
+  );
+  assert.equal(
+    calcularFlag({ texto_falta: 'examenfirmadatos bancarios' }),
+    'examen, firma, datos bancarios'
+  );
+  assert.equal(
+    calcularFlag({ texto_falta: 'pendiente desconocido' }),
+    'pendiente desconocido' // texto no reconocido: se respeta tal cual
+  );
+});
+
+prueba('purga: detecta los nombres que ya no están', () => {
+  const { ausentes, bloqueado } = calcularAusentes(['A', 'B', 'C'], ['A', 'B', 'D'], { minimo: 1, ratio: 0.5 });
+  assert.equal(bloqueado, false);
+  assert.deepEqual(ausentes, ['C']);
+});
+
+prueba('purga: compara sin distinguir mayúsculas ni espacios extra', () => {
+  const { ausentes } = calcularAusentes(['Albany Acosta'], ['  albany   acosta '], { minimo: 1, ratio: 0.5 });
+  assert.deepEqual(ausentes, []);
+});
+
+prueba('purga: se bloquea si la corrida vino incompleta', () => {
+  const pocas = calcularAusentes(['A', 'B', 'C', 'D'], ['A'], { minimo: 2, ratio: 0.5 });
+  assert.equal(pocas.bloqueado, true);
+  assert.deepEqual(pocas.ausentes, []);
+  assert.match(pocas.motivo, /mínimo/);
+
+  const mitad = calcularAusentes(
+    Array.from({ length: 100 }, (_, i) => `P${i}`),
+    Array.from({ length: 30 }, (_, i) => `P${i}`),
+    { minimo: 10, ratio: 0.5 }
+  );
+  assert.equal(mitad.bloqueado, true);
+  assert.deepEqual(mitad.ausentes, []);
+  assert.match(mitad.motivo, /menos del 50%/);
 });
 
 console.log(`\n${pasadas} prueba(s) correcta(s)${process.exitCode ? ' — hay fallos ❌' : ' ✅'}`);

@@ -2,13 +2,14 @@
 // 1. Login automático en https://app.empowerlinkbpo.com/app
 // 2. Extrae las tablas del dashboard ("Asignaciones y entregas" y "Su equipo")
 // 3. Cruza datos: asigna el Supervisor (tabla 1) a cada miembro del Equipo (tabla 2)
-// 4. Calcula el Flag según la regla "al día"
+// 4. Calcula el Flag con los pendientes exactos de "Qué le falta"
+//    (capacitación, examen, firma, datos bancarios; vacío = al día)
 // 5. Deduplica por nombre (PostgreSQL rechaza un upsert que toque la misma
 //    fila dos veces dentro de un mismo lote) y escribe en Supabase sin duplicar
 require('dotenv').config();
 const { createClient } = require('@supabase/supabase-js');
 const { chromium } = require('playwright');
-const { limpiar, prepararRegistros } = require('./dedupe');
+const { limpiar, prepararRegistros, calcularFlag, calcularAusentes } = require('./dedupe');
 
 const SUPABASE_URL = process.env.SUPABASE_URL || '';
 const SUPABASE_KEY = process.env.SUPABASE_KEY || '';
@@ -30,6 +31,7 @@ const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
 //     problemático no tumbe toda la sincronización (el workflow de GitHub
 //     Actions terminaría con exit code 1). ---
 const TAMANO_LOTE = 200;
+const TAMANO_BORRADO = 50;
 
 async function upsertPorLotes(filas) {
   let escritos = 0;
@@ -187,24 +189,47 @@ async function scrape() {
       }
 
       // ---- Identificar la tabla "Su equipo" ----
-      // Tiene headers: ["nombre", "fuente", "celular", "horas aprobadas", "no aprobadas", "qué le falta"]
+      // Las columnas del dashboard cambian con el tiempo.  Hoy son 7:
+      //   nombre · fuente · celular · horas aprobadas · en espera del QC ·
+      //   rechazadas · qué le falta
+      // (antes eran 6, sin "en espera del QC"), por eso la tabla se identifica
+      // por sus headers y cada dato se ubica por NOMBRE de columna y no por
+      // posición fija: un cambio de orden o una columna nueva ya no rompe nada.
       let tablaEquipo = null;
+      let headersEquipo = [];
       for (const tabla of todasLasTablas) {
         const thead = tabla.querySelector('thead');
         if (!thead) continue;
         const headers = Array.from(thead.querySelectorAll('th')).map(th => 
           th.textContent.trim().toLowerCase()
         );
-        // Verificar si coincide con el patrón de "Su equipo"
-        // Esta tabla tiene 6 columnas y el segundo header es "fuente"
-        if (headers.length >= 6 && 
-            headers[0] === 'nombre' && 
-            headers[1] === 'fuente' && 
-            headers[2] === 'celular') {
+        if (headers.includes('nombre') && headers.includes('fuente') && headers.some(h => h.includes('falta'))) {
           tablaEquipo = tabla;
+          headersEquipo = headers;
           break;
         }
       }
+
+      // Ubica una columna por nombre de header (primero alias exactos, luego parciales)
+      const indiceColumna = (...alias) => {
+        for (const nombre of alias) {
+          const exacto = headersEquipo.findIndex(h => h === nombre);
+          if (exacto !== -1) return exacto;
+        }
+        for (const nombre of alias) {
+          const parcial = headersEquipo.findIndex(h => h.includes(nombre));
+          if (parcial !== -1) return parcial;
+        }
+        return -1;
+      };
+
+      const col = {
+        nombre: indiceColumna('nombre'),
+        fuente: indiceColumna('fuente'),
+        horasAprobadas: indiceColumna('horas aprobadas', 'aprobadas'),
+        noAprobadas: indiceColumna('no aprobadas', 'rechazadas'),
+        falta: indiceColumna('qué le falta', 'que le falta', 'falta')
+      };
 
       // ---- Procesar Tabla 1: "Asignaciones y entregas" ----
       // Columnas: [0] Nombre, [1] Celular, [2] Supervisor (dropdown), [3] Head mount
@@ -223,42 +248,38 @@ async function scrape() {
       }
 
       // ---- Procesar Tabla 2: "Su equipo" ----
-      // Columnas: [0] Nombre, [1] Fuente, [2] Celular, [3] Horas aprobadas, [4] No aprobadas, [5] Qué le falta
+      // Cada dato se toma de su columna (ver `col`) y "Qué le falta" se lee de
+      // los chips de la celda: un <span class="epx-falta"> por pendiente
+      // (capacitación, examen, firma, datos bancarios) o un
+      // <span class="epx-ok">al día</span> cuando no falta nada.
       if (tablaEquipo) {
         tablaEquipo.querySelectorAll('tbody tr').forEach((tr) => {
           const tds = tr.querySelectorAll('td');
-          if (tds.length >= 6) {
-            const nombre = tds[0]?.textContent.trim() || '';
-            const fuente = limpiar(tds[1]?.textContent) || '';
-            const horasAprobadas = limpiar(tds[3]?.textContent) || '0';
-            const noAprobadas = limpiar(tds[4]?.textContent) || '0';
+          if (tds.length < headersEquipo.length) return;
 
-            // "Qué le falta": puede contener <span class="epx-falta"> uno o varios, o texto "al día"
-            const quintaColumna = tds[5];
-            let textoFalta = '';
-            const spansFalta = quintaColumna.querySelectorAll('span.epx-falta');
-            if (spansFalta.length > 0) {
-              // Extraer texto de todos los spans de falta
-              textoFalta = Array.from(spansFalta).map(span => span.textContent.trim()).join(', ');
-            } else {
-              // Si no hay spans, usar el texto directo
-              textoFalta = limpiar(quintaColumna.textContent);
-            }
+          const nombre = limpiar(tds[col.nombre]?.textContent);
+          const fuente = limpiar(tds[col.fuente]?.textContent);
+          const horasAprobadas = limpiar(tds[col.horasAprobadas]?.textContent) || '0';
+          const noAprobadas = limpiar(tds[col.noAprobadas]?.textContent) || '0';
 
-            // Regla Flag: si es "al día" o vacío -> flag = null/ vacío; si tiene faltas -> concatenarlas
-            let flag = '';
-            const lowerFalta = textoFalta.toLowerCase();
-            if (lowerFalta.includes('al día')) {
-              flag = ''; // al día = sin flag
-            } else if (textoFalta === '') {
-              flag = ''; // vacío = sin flag
-            } else {
-              // Concatenar las faltas separadas por comas
-              flag = textoFalta;
-            }
+          const celdaFalta = col.falta >= 0 ? tds[col.falta] : null;
+          const faltas = celdaFalta
+            ? Array.from(celdaFalta.querySelectorAll('span.epx-falta'))
+                .map(span => limpiar(span.textContent))
+                .filter(Boolean)
+            : [];
+          const textoFalta = limpiar(celdaFalta?.textContent);
+          const alDia = !!celdaFalta?.querySelector('span.epx-ok') || /^al\s*d[ií]a$/i.test(textoFalta);
 
-            datos.equipo.push({ nombre, fuente, horas_aprobadas: horasAprobadas, no_aprobadas: noAprobadas, flag });
-          }
+          datos.equipo.push({
+            nombre,
+            fuente,
+            horas_aprobadas: horasAprobadas,
+            no_aprobadas: noAprobadas,
+            faltas,
+            texto_falta: textoFalta,
+            al_dia: alDia
+          });
         });
       }
 
@@ -283,7 +304,7 @@ async function scrape() {
         horas_aprobadas: limpiar(m.horas_aprobadas),
         no_aprobadas: limpiar(m.no_aprobadas),
         supervisor,
-        flag: limpiar(m.flag)
+        flag: calcularFlag(m)
       };
     });
 
@@ -326,6 +347,48 @@ async function scrape() {
     console.log(`→ Escribiendo ${filas.length} registros en "${TABLA_DESTINO}" (match por nombre)...`);
     const escritos = await upsertPorLotes(filas);
     console.log(`✅ Sincronización completada: ${escritos}/${filas.length} registros escritos.`);
+
+    // ---- Limpieza: borra los que ya no aparecen en el dashboard ----
+    // La tabla queda espejo del dashboard.  Si la corrida vino incompleta
+    // (pocas filas), la limpieza se cancela sola para no vaciar la tabla.
+    // El histórico de equipo_snapshot NO se toca: los snapshots ya guardados
+    // quedan como están.
+    const { data: actualesDB, error: errorLectura } = await supabase
+      .from(TABLA_DESTINO)
+      .select('nombre');
+
+    if (errorLectura) {
+      console.warn(`⚠️ No se pudo leer "${TABLA_DESTINO}" para la limpieza: ${errorLectura.message}`);
+    } else {
+      const existentes = (actualesDB || []).map((r) => r.nombre);
+      const { ausentes, bloqueado, motivo } = calcularAusentes(existentes, filas.map((f) => f.nombre));
+
+      if (bloqueado) {
+        console.warn(`⚠️ Limpieza cancelada: ${motivo}. Revisa la corrida antes de borrar registros.`);
+      } else if (ausentes.length === 0) {
+        console.log('🧽 Limpieza: no hay registros obsoletos.');
+      } else {
+        let borrados = 0;
+        for (let i = 0; i < ausentes.length; i += TAMANO_BORRADO) {
+          const lote = ausentes.slice(i, i + TAMANO_BORRADO);
+          const { error: errorBorrado, count } = await supabase
+            .from(TABLA_DESTINO)
+            .delete({ count: 'exact' })
+            .in('nombre', lote);
+
+          if (errorBorrado) {
+            console.error(`❌ No se pudieron borrar ${lote.length} registro(s): ${errorBorrado.message}`);
+          } else {
+            borrados += count ?? lote.length;
+          }
+        }
+        const muestra = ausentes.slice(0, 10).join(', ') + (ausentes.length > 10 ? ' …' : '');
+        console.log(`🗑️ ${borrados}/${ausentes.length} registro(s) eliminado(s) por ya no estar en el dashboard: ${muestra}`);
+        if (borrados === 0) {
+          console.warn('⚠️ No se borró nada: revisa que la key de Supabase tenga permiso de DELETE.');
+        }
+      }
+    }
 
   } catch (error) {
     console.error('❌ Error durante la sincronización:', error.message);
