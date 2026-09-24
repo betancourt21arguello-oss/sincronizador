@@ -16,13 +16,16 @@ const NOMBRE_FIRMA = process.env.NOMBRE_FIRMA || ''; // opcional: por si el nomb
 const HEADLESS = process.env.HEADLESS === 'true';
 const SOLO = process.env.SOLO || ''; // ej: SOLO=asesor004 para probar un solo correo
 
-// --- Correos a procesar: asesor004 hasta asesor012 (9 instancias) ---
-let CORREOS = [];
-for (let i = 4; i <= 12; i++) {
-  CORREOS.push(`asesor${String(i).padStart(3, '0')}@bypsolutionsbpo.com`);
-}
-if (SOLO) CORREOS = CORREOS.filter((c) => c.startsWith(SOLO));
-if (CORREOS.length === 0 && SOLO) CORREOS = [`${SOLO}@bypsolutionsbpo.com`];
+// --- Correos a procesar ---
+const TARGET_CORREOS = [
+  'asesor014@bypsolutionsbpo.com',
+  'asesor015@bypsolutionsbpo.com',
+  'asesor016@bypsolutionsbpo.com',
+  'asesor017@bypsolutionsbpo.com'
+];
+const CORREOS = SOLO
+  ? TARGET_CORREOS.filter((email) => email === SOLO || email.split('@')[0] === SOLO)
+  : TARGET_CORREOS;
 
 // --- Respuestas correctas del examen (por nombre de archivo del video) ---
 // La página deriva la razón con /mala-([a-z]+)/ sobre el archivo:
