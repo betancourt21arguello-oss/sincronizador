@@ -138,12 +138,40 @@ async function login(page) {
       await passInput.press('Enter');
     }
 
-    // Esperar a que cargue el dashboard (login exitoso vía SPA)
-    // La URL no cambia, pero aparecen las secciones del dashboard
-    await page.waitForSelector('div.epx-sect h3', { timeout: 60000 });
+    // La UI nueva usa tabs; la UI anterior identificaba el dashboard por h3.
+    await page.waitForSelector('div.epx-sect h3, #epxTabBtn-gente', { timeout: 60000 });
   } else {
     console.log('→ Sesión ya activa, sin necesidad de login.');
   }
+}
+
+// --- Abrir la pestaña "Su gente" cuando el dashboard usa tabs ---
+// La tabla "Su equipo" pertenece al tab "gente" y no está disponible en el
+// tab inicial ("Su horas").  Seleccionamos el botón por su id estable y
+// esperamos a que la tabla quede visible para no extraer el DOM oculto.
+async function abrirTabGente(page) {
+  const tab = page.locator('#epxTabBtn-gente');
+  const adjunto = await tab.count() > 0;
+
+  // La UI anterior no tenía tabs; en ese caso conservamos el flujo anterior.
+  if (!adjunto) {
+    console.log('→ El dashboard no muestra tabs; se buscará directamente la tabla "Su equipo".');
+    return;
+  }
+
+  await tab.waitFor({ state: 'visible', timeout: 60000 });
+
+  if (await tab.getAttribute('aria-selected') !== 'true') {
+    console.log('→ Abriendo la pestaña "Su gente"...');
+    await tab.click({ timeout: 10000 });
+  }
+
+  // El panel usa aria-controls="epxTabPan-gente".  Esperamos la tabla que
+  // pertenece a ese panel, no sólo el botón, porque la tabla se agrega/renderiza
+  // después del click.
+  const panel = page.locator('#epxTabPan-gente');
+  await panel.waitFor({ state: 'visible', timeout: 60000 });
+  await panel.locator('table').first().waitFor({ state: 'visible', timeout: 60000 });
 }
 
 async function scrape() {
@@ -153,9 +181,9 @@ async function scrape() {
   try {
     await login(page);
 
-    // Esperar a que cargue el dashboard: buscamos el título de la sección "Su panel de partner"
-    // o cualquiera de las secciones del dashboard
-    await page.waitForSelector('div.epx-sect h3', { timeout: 60000 });
+    // La UI nueva usa tabs; la UI anterior identificaba el dashboard por h3.
+    await page.waitForSelector('div.epx-sect h3, #epxTabBtn-gente', { timeout: 60000 });
+    await abrirTabGente(page);
     console.log('✅ Dashboard cargado. Extrayendo datos...');
 
     const datos = await page.evaluate(() => {
@@ -198,6 +226,9 @@ async function scrape() {
       let tablaEquipo = null;
       let headersEquipo = [];
       for (const tabla of todasLasTablas) {
+        // El dashboard puede conservar paneles ocultos con tablas antiguas.
+        // Sólo la tabla visible del tab activo debe extraerse.
+        if (tabla.offsetParent === null) continue;
         const thead = tabla.querySelector('thead');
         if (!thead) continue;
         const headers = Array.from(thead.querySelectorAll('th')).map(th => 
@@ -227,6 +258,13 @@ async function scrape() {
         nombre: indiceColumna('nombre'),
         fuente: indiceColumna('fuente'),
         horasAprobadas: indiceColumna('horas aprobadas', 'aprobadas'),
+        enEsperaQc: indiceColumna(
+          'en espera del qc',
+          'en espera de qc',
+          'espera del qc',
+          'espera de qc',
+          'qc'
+        ),
         noAprobadas: indiceColumna('no aprobadas', 'rechazadas'),
         falta: indiceColumna('qué le falta', 'que le falta', 'falta')
       };
@@ -260,6 +298,7 @@ async function scrape() {
           const nombre = limpiar(tds[col.nombre]?.textContent);
           const fuente = limpiar(tds[col.fuente]?.textContent);
           const horasAprobadas = limpiar(tds[col.horasAprobadas]?.textContent) || '0';
+          const enEsperaQc = limpiar(tds[col.enEsperaQc]?.textContent) || '0';
           const noAprobadas = limpiar(tds[col.noAprobadas]?.textContent) || '0';
 
           const celdaFalta = col.falta >= 0 ? tds[col.falta] : null;
@@ -275,6 +314,7 @@ async function scrape() {
             nombre,
             fuente,
             horas_aprobadas: horasAprobadas,
+            en_espera_qc: enEsperaQc,
             no_aprobadas: noAprobadas,
             faltas,
             texto_falta: textoFalta,
@@ -302,6 +342,7 @@ async function scrape() {
         nombre,
         fuente: limpiar(m.fuente),
         horas_aprobadas: limpiar(m.horas_aprobadas),
+        en_espera_qc: limpiar(m.en_espera_qc),
         no_aprobadas: limpiar(m.no_aprobadas),
         supervisor,
         flag: calcularFlag(m)

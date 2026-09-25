@@ -24,8 +24,8 @@ prueba('limpiar colapsa espacios y recorta', () => {
 
 prueba('un lote sin repetidos queda intacto', () => {
   const entrada = [
-    { nombre: 'Albany Acosta', fuente: 'Daniela', horas_aprobadas: '2', no_aprobadas: '0', supervisor: 'Doris Otalvaro', flag: '0' },
-    { nombre: 'Moira Nazari Realza Pinto', fuente: 'Daniela', horas_aprobadas: '0', no_aprobadas: '0', supervisor: 'Carian Silvera', flag: 'datos bancarios' }
+    { nombre: 'Albany Acosta', fuente: 'Daniela', horas_aprobadas: '2', en_espera_qc: '1', no_aprobadas: '0', supervisor: 'Doris Otalvaro', flag: '0' },
+    { nombre: 'Moira Nazari Realza Pinto', fuente: 'Daniela', horas_aprobadas: '0', en_espera_qc: '0', no_aprobadas: '0', supervisor: 'Carian Silvera', flag: 'datos bancarios' }
   ];
   const { registros, duplicados, sinNombre } = prepararRegistros(entrada);
   assert.equal(registros.length, 2);
@@ -36,8 +36,8 @@ prueba('un lote sin repetidos queda intacto', () => {
 
 prueba('fusiona nombres repetidos en un solo registro', () => {
   const { registros, duplicados } = prepararRegistros([
-    { nombre: 'Albany Acosta', fuente: 'Daniela', horas_aprobadas: '2', no_aprobadas: '0', supervisor: 'Doris Otalvaro', flag: '0' },
-    { nombre: 'Albany Acosta', fuente: 'Francisco', horas_aprobadas: '2', no_aprobadas: '0', supervisor: 'Doris Otalvaro', flag: '0' }
+    { nombre: 'Albany Acosta', fuente: 'Daniela', horas_aprobadas: '2', en_espera_qc: '1', no_aprobadas: '0', supervisor: 'Doris Otalvaro', flag: '0' },
+    { nombre: 'Albany Acosta', fuente: 'Francisco', horas_aprobadas: '2', en_espera_qc: '1', no_aprobadas: '0', supervisor: 'Doris Otalvaro', flag: '0' }
   ]);
   assert.equal(registros.length, 1);
   assert.equal(duplicados.length, 1);
@@ -69,13 +69,14 @@ prueba('descarta filas sin nombre', () => {
 
 prueba('completa campos vacíos sin pisar valores presentes', () => {
   const { registros } = prepararRegistros([
-    { nombre: 'Jackelin Jerez', fuente: '', horas_aprobadas: '3', supervisor: '', flag: '' },
-    { nombre: 'Jackelin Jerez', fuente: 'Daniela', horas_aprobadas: '9', supervisor: 'Carian Silvera', flag: 'datos bancarios' }
+    { nombre: 'Jackelin Jerez', fuente: '', horas_aprobadas: '3', en_espera_qc: '2', supervisor: '', flag: '' },
+    { nombre: 'Jackelin Jerez', fuente: 'Daniela', horas_aprobadas: '9', en_espera_qc: '5', supervisor: 'Carian Silvera', flag: 'datos bancarios' }
   ]);
   assert.deepEqual(registros[0], {
     nombre: 'Jackelin Jerez',
     fuente: 'Daniela',              // estaba vacío -> se completa
     horas_aprobadas: '3',           // ya tenía valor -> no se pisa
+    en_espera_qc: '2',              // ya tenía valor -> no se pisa
     no_aprobadas: '',
     supervisor: 'Carian Silvera',   // estaba vacío -> se completa
     flag: 'datos bancarios'         // estaba vacío -> se completa
@@ -113,14 +114,25 @@ prueba('las filas solo llevan las columnas de la tabla', () => {
   assert.equal(registros[0].horas_aprobadas, '2'); // números -> texto
 });
 
+prueba('incluye en_espera_qc en el payload normalizado', () => {
+  const { registros } = prepararRegistros([
+    { nombre: 'Albany Acosta', fuente: 'Daniela', horas_aprobadas: '2', en_espera_qc: '1.2', no_aprobadas: '0', supervisor: 'Doris Otalvaro', flag: '' }
+  ]);
+  assert.equal(CAMPOS.includes('en_espera_qc'), true);
+  assert.equal(registros[0].en_espera_qc, '1.2');
+});
+
+
 prueba('un lote de 99 filas con repetidos queda sin nombres duplicados (seguro para el upsert)', () => {
+
+
   const entrada = [];
   for (let i = 1; i <= 89; i++) {
-    entrada.push({ nombre: `Persona ${i}`, fuente: 'Daniela', horas_aprobadas: '0', no_aprobadas: '0', supervisor: 'Doris Otalvaro', flag: '' });
+    entrada.push({ nombre: `Persona ${i}`, fuente: 'Daniela', horas_aprobadas: '0', en_espera_qc: '0', no_aprobadas: '0', supervisor: 'Doris Otalvaro', flag: '' });
   }
   // 10 filas repetidas (mismo nombre ya presente y repetido entre sí)
   for (let i = 1; i <= 10; i++) {
-    entrada.push({ nombre: `Persona ${i}`, fuente: 'Daniela', horas_aprobadas: '0', no_aprobadas: '0', supervisor: 'Doris Otalvaro', flag: '' });
+    entrada.push({ nombre: `Persona ${i}`, fuente: 'Daniela', horas_aprobadas: '0', en_espera_qc: '0', no_aprobadas: '0', supervisor: 'Doris Otalvaro', flag: '' });
   }
   assert.equal(entrada.length, 99);
 

@@ -28,7 +28,7 @@ async function tomarSnapshot() {
   // 1. Leer todos los registros actuales
   const { data: equipos, error: errRead } = await supabase
     .from('equipo_empowerlink')
-    .select('nombre, horas_aprobadas, no_aprobadas, supervisor, estado');
+    .select('nombre, horas_aprobadas, en_espera_qc, no_aprobadas, supervisor, flag');
 
   if (errRead) {
     console.error('❌ Error al leer equipo_empowerlink:', errRead.message);
@@ -57,9 +57,11 @@ async function tomarSnapshot() {
     fecha,
     nombre: e.nombre,
     horas_aprobadas: e.horas_aprobadas,
+    en_espera_qc: e.en_espera_qc,
     no_aprobadas: e.no_aprobadas,
     supervisor: e.supervisor,
-    estado: e.estado,
+    // La tabla actual guarda los pendientes en `flag`.
+    estado: e.flag,
   }));
 
   // 4. Upsert idempotente (onConflict fecha+nombre) → no duplica el mismo día

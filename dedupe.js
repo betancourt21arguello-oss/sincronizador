@@ -18,7 +18,7 @@
 // =============================================================================
 
 // Columnas de equipo_empowerlink que sincroniza el scraper
-const CAMPOS = ['fuente', 'horas_aprobadas', 'no_aprobadas', 'supervisor', 'flag'];
+const CAMPOS = ['fuente', 'horas_aprobadas', 'en_espera_qc', 'no_aprobadas', 'supervisor', 'flag'];
 
 // Pendientes que muestra el dashboard en la columna "Qué le falta"
 // (un <span class="epx-falta"> por cada uno; "al día" = nada pendiente)
@@ -48,7 +48,7 @@ function claveDe(nombre = '') {
  *   · El nombre se guarda tal como viene, solo sin espacios sobrantes.
  *
  * @param {Array<object>} registros filas crudas
- *        { nombre, fuente, horas_aprobadas, no_aprobadas, supervisor, flag }
+ *        { nombre, fuente, horas_aprobadas, en_espera_qc, no_aprobadas, supervisor, flag }
  * @returns {{ registros: Array<object>, duplicados: Array<object>, sinNombre: number }}
  *   - registros: lote sin nombres repetidos → seguro para el upsert
  *   - duplicados: [{ nombre, veces, diferencias }] para avisar en el log
