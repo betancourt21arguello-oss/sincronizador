@@ -2,8 +2,8 @@ name: Asignar Supervisores EmpowerLink
 
 on:
   schedule:
-    # Cada 2 horas entre 6:00 AM y 10:00 PM hora de Venezuela (UTC-4) -> 10-23/2,0-2/2 UTC
-    - cron: '30 10-23/2,0-2/2 * * *'
+    # Al inicio de cada hora (UTC). También puede iniciarse manualmente.
+    - cron: '0 * * * *'
   workflow_dispatch:
 
 jobs:
