@@ -77,7 +77,11 @@ async function tomarSnapshot() {
   console.log(`✅ Snapshot completado: ${snapshots.length} filas para el ${fecha}`);
 }
 
-tomarSnapshot().catch((e) => {
-  console.error('❌ Error fatal:', e.message);
-  process.exit(1);
-});
+module.exports = { tomarSnapshot };
+
+if (require.main === module) {
+  tomarSnapshot().catch((e) => {
+    console.error('❌ Error fatal:', e.message);
+    process.exit(1);
+  });
+}

@@ -10,6 +10,7 @@ require('dotenv').config();
 const { createClient } = require('@supabase/supabase-js');
 const { chromium } = require('playwright');
 const { limpiar, prepararRegistros, calcularFlag, calcularAusentes } = require('./dedupe');
+const { tomarSnapshot } = require('./snapshot');
 
 const SUPABASE_URL = process.env.SUPABASE_URL || '';
 const SUPABASE_KEY = process.env.SUPABASE_KEY || '';
@@ -139,7 +140,8 @@ async function login(page) {
     }
 
     // La UI nueva usa tabs; la UI anterior identificaba el dashboard por h3.
-    await page.waitForSelector('div.epx-sect h3, #epxTabBtn-gente', { timeout: 60000 });
+    // Si la UI volvió a cambiar, aceptamos cualquier tabla como señal de carga.
+    await page.waitForSelector('div.epx-sect h3, #epxTabBtn-gente, table', { timeout: 60000 });
   } else {
     console.log('→ Sesión ya activa, sin necesidad de login.');
   }
@@ -182,7 +184,8 @@ async function scrape() {
     await login(page);
 
     // La UI nueva usa tabs; la UI anterior identificaba el dashboard por h3.
-    await page.waitForSelector('div.epx-sect h3, #epxTabBtn-gente', { timeout: 60000 });
+    // Si la UI volvió a cambiar, aceptamos cualquier tabla como señal de carga.
+    await page.waitForSelector('div.epx-sect h3, #epxTabBtn-gente, table', { timeout: 60000 });
     await abrirTabGente(page);
     console.log('✅ Dashboard cargado. Extrayendo datos...');
 
@@ -439,7 +442,12 @@ async function scrape() {
   }
 }
 
-scrape().catch((e) => {
-  console.error('Error fatal:', e);
-  process.exit(1);
-});
+(async () => {
+  try {
+    await scrape();
+    await tomarSnapshot();
+  } catch (error) {
+    console.error('❌ Error fatal:', error);
+    process.exit(1);
+  }
+})();
