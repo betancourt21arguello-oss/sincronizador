@@ -106,6 +106,39 @@ async function cerrarCookies(page) {
   ).catch(() => {});
 }
 
+// --- Neutralizar el tutorial del panel (#tutCapa) ---
+// Tras el login la app dibuja un tutorial de 13 pasos con un velo (.tut-velo)
+// a pantalla completa que intercepta el puntero y bloquea cualquier clic
+// (también el de la pestaña "Su gente").  Se cierra con "Saltar" y, sobre todo,
+// se neutraliza por CSS: así, aunque la app lo vuelva a dibujar un momento
+// después (carrera de tiempos), ya no puede bloquear nada.
+async function cerrarTutorial(page) {
+  const capa = page.locator('#tutCapa');
+  if ((await capa.count()) > 0 && (await capa.isVisible().catch(() => false))) {
+    console.log('→ Tutorial del panel detectado, cerrándolo con "Saltar"...');
+    const btnSaltar = page.locator('#tutSalta');
+    if ((await btnSaltar.count()) > 0) {
+      await btnSaltar.click({ timeout: 5000 }).catch(() => {});
+      await page.waitForTimeout(600);
+    }
+  }
+
+  // Red de seguridad: pointer-events off + display none, y se borra el nodo.
+  await page.evaluate(() => {
+    let estilo = document.getElementById('epxTutOff');
+    if (!estilo) {
+      estilo = document.createElement('style');
+      estilo.id = 'epxTutOff';
+      estilo.textContent =
+        '.tut-velo,.tut-halo{pointer-events:none !important}#tutCapa{display:none !important}';
+      document.head.appendChild(estilo);
+    }
+
+    // Puede haberse creado otro nodo después de la primera invocación.
+    document.getElementById('tutCapa')?.remove();
+  }).catch(() => {});
+}
+
 // --- Login robusto: navega y, si aparece el formulario, inicia sesión ---
 async function login(page) {
   console.log('→ Navegando al dashboard...');
@@ -142,7 +175,16 @@ async function login(page) {
     // La UI nueva usa tabs; la UI anterior identificaba el dashboard por h3.
     // Si la UI volvió a cambiar, aceptamos cualquier tabla como señal de carga.
     await page.waitForSelector('div.epx-sect h3, #epxTabBtn-gente, table', { timeout: 60000 });
+
+    // El tutorial puede dibujarse después de que aparezca el dashboard.
+    // La llamada también instala una regla CSS que impide que su velo
+    // bloquee los clics si vuelve a renderizarse más tarde.
+    await cerrarTutorial(page);
   } else {
+
+    // La capa del tutorial también puede estar presente si la sesión ya estaba activa.
+    await cerrarTutorial(page);
+
     console.log('→ Sesión ya activa, sin necesidad de login.');
   }
 }
@@ -160,6 +202,10 @@ async function abrirTabGente(page) {
     console.log('→ El dashboard no muestra tabs; se buscará directamente la tabla "Su equipo".');
     return;
   }
+
+  // La capa del tutorial puede aparecer con retraso después del login.
+  // Neutralizarla justo antes del clic evita que #tutCapa intercepte el puntero.
+  await cerrarTutorial(page);
 
   await tab.waitFor({ state: 'visible', timeout: 60000 });
 
