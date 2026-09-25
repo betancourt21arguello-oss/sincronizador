@@ -38,6 +38,14 @@ jobs:
           EMPOWER_PASS: ${{ secrets.EMPOWER_PASS }}
         run: node index.js
 
+  # Asignación de supervisores: se dispara cada vez que termina el scrape
+  # (schedule o workflow_dispatch de este workflow) reutilizando el workflow
+  # asignar_supervisores.yml.
+  asignar:
+    needs: scrape
+    uses: ./.github/workflows/asignar_supervisores.yml
+    secrets: inherit
+
   # Snapshot diario de equipo_empowerlink → equipo_snapshot
   # Se ejecuta a las 00:00 UTC (= 8:00 PM hora Caracas / UTC-4)
   # Requiere la tabla equipo_snapshot creada por la migración 0003.

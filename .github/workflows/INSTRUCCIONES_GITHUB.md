@@ -60,6 +60,8 @@ git push -u origin main
 
 - En la pestaña **Actions** verás el historial de ejecuciones.
 - El workflow corre **cada hora** entre las **6:00 AM y las 10:00 PM hora de Venezuela** (UTC-4).
+- Al terminar el scrape, el job `asignar` se ejecuta automáticamente y lanza
+  el workflow reutilizable `asignar_supervisores.yml` (asignación de supervisores).
 - Si algo falla, haz clic en la ejecución para ver los logs y diagnosticar.
 
 ---

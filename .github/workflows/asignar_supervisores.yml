@@ -1,14 +1,20 @@
 name: Asignar Supervisores EmpowerLink
 
 on:
-  schedule:
-    # Al inicio de cada hora (UTC). También puede iniciarse manualmente.
-    - cron: '0 * * * *'
+  # Se invoca automáticamente al final de "Scraper EmpowerLink" (scraper.yml)
+  # mediante workflow_call, y también puede iniciarse manualmente.
+  workflow_call:
   workflow_dispatch:
 
 jobs:
   asignar:
     runs-on: ubuntu-latest
+
+    # Evita que dos ejecuciones simultáneas compitan por los mismos
+    # dropdowns en EmpowerLink: la segunda espera a que termine la primera.
+    concurrency:
+      group: asignar-supervisores-empowerlink
+      cancel-in-progress: false
 
     steps:
       - name: Checkout del repositorio
