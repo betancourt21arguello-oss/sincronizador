@@ -314,26 +314,25 @@ async function ejecutar() {
       console.log(`   - "${opt.text}" (value: "${opt.value}")`);
     });
 
-    let conteoDescalificadosSinTocar = 0;
-    let conteoDescalificadosReseteados = 0;
+    let conteoDescalificadosRespetados = 0;
     let conteoYaAsignadosRespetados = 0;
     let conteoNuevasAsignaciones = 0;
     let conteoErrores = 0;
 
     // ---- Armar el plan de cambios a partir de la foto inicial ----
+    // REGLA: el script SÓLO escribe sobre dropdowns cuyo valor real actual es
+    // "Sin supervisor".  Cualquier dropdown que ya tenga un supervisor elegido
+    // se deja intacto, sin importar el motivo (incluidos los descalificados).
     const plan = [];
     for (const item of domData.asignaciones) {
       const nombreNorm = normalizarTexto(item.nombre);
       const estaSinSupervisor =
         item.valorActual === '' || normalizarTexto(item.textoActual) === 'sin supervisor';
 
-      // Descalificados: siempre "Sin supervisor"
+      // Descalificado: nunca se le asigna supervisor.  Si ya tiene uno
+      // asignado no se toca (no se le quita), sólo se cuenta como respetado.
       if (setDescalificados.has(nombreNorm)) {
-        if (estaSinSupervisor) {
-          conteoDescalificadosSinTocar++;
-        } else {
-          plan.push({ tipo: 'reset', item });
-        }
+        conteoDescalificadosRespetados++;
         continue;
       }
 
@@ -354,7 +353,7 @@ async function ejecutar() {
         continue;
       }
 
-      plan.push({ tipo: 'asignar', item, fuente, supervisorObjetivo, valorObjetivo });
+      plan.push({ item, fuente, supervisorObjetivo, valorObjetivo });
     }
 
     console.log(plan.length > 0 ? `📝 Plan: ${plan.length} cambio(s) por aplicar.` : '📝 Plan: no hay cambios por aplicar.');
@@ -380,26 +379,18 @@ async function ejecutar() {
       const ahoraSinSupervisor =
         actual.valorActual === '' || normalizarTexto(actual.textoActual) === 'sin supervisor';
 
-      // Si otro proceso (o una corrida anterior) ya lo dejó como corresponde,
-      // no se toca nada.
-      if (paso.tipo === 'reset' && ahoraSinSupervisor) {
-        conteoDescalificadosSinTocar++;
-        continue;
-      }
-      if (paso.tipo === 'asignar' && !ahoraSinSupervisor) {
+      // Doble protección: si al releer la tabla el dropdown ya no está en
+      // "Sin supervisor" (otro proceso lo cambió primero), se respeta el valor
+      // existente y no se escribe.
+      if (!ahoraSinSupervisor) {
         conteoYaAsignadosRespetados++;
         continue;
       }
 
-      if (paso.tipo === 'reset') {
-        console.log(`→ ${actual.nombre}: descalificado → "Sin supervisor"`);
-      } else {
-        console.log(`→ ${actual.nombre}: fuente "${paso.fuente}" → supervisor "${paso.supervisorObjetivo}"`);
-      }
+      console.log(`→ ${actual.nombre}: fuente "${paso.fuente}" → supervisor "${paso.supervisorObjetivo}"`);
 
       if (DRY_RUN) {
-        if (paso.tipo === 'reset') conteoDescalificadosReseteados++;
-        else conteoNuevasAsignaciones++;
+        conteoNuevasAsignaciones++;
         continue;
       }
 
@@ -409,7 +400,7 @@ async function ejecutar() {
         continue;
       }
 
-      const valor = paso.tipo === 'reset' ? '' : paso.valorObjetivo;
+      const valor = paso.valorObjetivo;
       const selectLoc = page.locator(`select.eqsel[onchange*="${actual.personaId}"]`).first();
 
       try {
@@ -417,13 +408,8 @@ async function ejecutar() {
         // (epxAsignaSup) se ejecuta solo, no hace falta forzarlo.
         await selectLoc.selectOption({ value: valor });
         await page.waitForTimeout(900);
-        if (paso.tipo === 'reset') {
-          conteoDescalificadosReseteados++;
-          console.log(`   ✓ ${actual.nombre} restablecido a "Sin supervisor".`);
-        } else {
-          conteoNuevasAsignaciones++;
-          console.log(`   ✓ Asignación guardada para ${actual.nombre}.`);
-        }
+        conteoNuevasAsignaciones++;
+        console.log(`   ✓ Asignación guardada para ${actual.nombre}.`);
       } catch (e) {
         console.error(`   ❌ Error al cambiar "${actual.nombre}": ${e.message}`);
         conteoErrores++;
@@ -451,8 +437,7 @@ async function ejecutar() {
     console.log('\n====================================================');
     console.log(`📈 RESUMEN DE LA ASIGNACIÓN${DRY_RUN ? ' (DRY_RUN: sin cambios reales)' : ''}`);
     console.log('====================================================');
-    console.log(`• Descalificados que ya estaban "Sin supervisor": ${conteoDescalificadosSinTocar}`);
-    console.log(`• Descalificados restablecidos a "Sin supervisor": ${conteoDescalificadosReseteados}`);
+    console.log(`• Descalificados respetados (nunca se les asigna ni se les quita): ${conteoDescalificadosRespetados}`);
     console.log(`• Personas con supervisor previo (respetadas sin cambios): ${conteoYaAsignadosRespetados}`);
     console.log(`• Nuevas asignaciones realizadas ("Sin supervisor" -> Asignado): ${conteoNuevasAsignaciones}`);
     if (conteoErrores > 0) {

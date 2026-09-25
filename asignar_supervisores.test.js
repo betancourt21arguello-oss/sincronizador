@@ -133,8 +133,8 @@ async function main() {
     assert.deepEqual(cambiosDe(ID.waleska), []);
   });
 
-  prueba('devuelve a Kevin a "Sin supervisor" (descalificado con supervisor)', () => {
-    assert.deepEqual(cambiosDe(ID.kevin), ['']);
+  prueba('NO toca a Kevin (descalificado QUE YA TENÍA supervisor: no se le quita)', () => {
+    assert.deepEqual(cambiosDe(ID.kevin), []);
   });
 
   prueba('NO toca a Alejandra (ya tenía supervisor asignado)', () => {
@@ -149,8 +149,13 @@ async function main() {
     assert.deepEqual(cambiosDe(ID.roger), []);
   });
 
-  prueba('en total hace 5 cambios: 4 asignaciones + 1 reset', () => {
-    assert.equal(cambios.length, 5, `llegaron ${cambios.length} cambios`);
+  prueba('en total hace 4 cambios: sólo asignaciones, ningún reset', () => {
+    assert.equal(cambios.length, 4, `llegaron ${cambios.length} cambios`);
+  });
+
+  prueba('ningún cambio escribe el valor vacío (nadie queda Sin supervisor)', () => {
+    const vacios = cambios.filter((c) => c.supervisorId === '' || c.supervisorId == null);
+    assert.equal(vacios.length, 0, `se escribieron ${vacios.length} valor(es) vacíos`);
   });
 
   console.log(`\n${pasadas} prueba(s) correcta(s)${process.exitCode ? ' — hay fallos ❌' : ' ✅'}`);
