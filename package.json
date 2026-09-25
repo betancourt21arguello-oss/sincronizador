@@ -5,6 +5,7 @@
   "main": "index.js",
   "scripts": {
     "start": "node index.js",
+    "asignar:supervisores": "node asignar_supervisores.js",
     "snapshot": "node snapshot.js",
     "examenes": "node examen_auto.js",
     "test": "node dedupe.test.js"
