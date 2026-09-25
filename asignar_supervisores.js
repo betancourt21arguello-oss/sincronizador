@@ -63,26 +63,32 @@ async function cerrarCookies(page) {
   ).catch(() => {});
 }
 
-// --- Cerrar el tutorial del panel (#tutCapa) si aparece ---
-// Tras el login la app muestra un tutorial de 13 pasos con un velo (.tut-velo)
-// que intercepta el puntero y bloquea cualquier clic. Se cierra con "Saltar";
-// si aun así siguiera ahí, se retira la capa del DOM para no quedar bloqueados.
+// --- Neutralizar el tutorial del panel (#tutCapa) ---
+// Tras el login la app dibuja un tutorial de 13 pasos con un velo (.tut-velo)
+// a pantalla completa que intercepta el puntero y bloquea cualquier clic
+// (también el de la pestaña "Su gente").  Se cierra con "Saltar" y, sobre todo,
+// se neutraliza por CSS: así, aunque la app lo vuelva a dibujar un momento
+// después (carrera de tiempos), ya no puede bloquear nada.
 async function cerrarTutorial(page) {
   const capa = page.locator('#tutCapa');
-  const visible = (await capa.count()) > 0 && (await capa.isVisible().catch(() => false));
-  if (!visible) return;
-
-  console.log('→ Tutorial del panel detectado, cerrándolo...');
-  const btnSaltar = page.locator('#tutSalta');
-  if ((await btnSaltar.count()) > 0 && (await btnSaltar.isVisible().catch(() => false))) {
-    await btnSaltar.click({ timeout: 5000 }).catch(() => {});
-    await page.waitForTimeout(800);
-  }
-
   if ((await capa.count()) > 0 && (await capa.isVisible().catch(() => false))) {
-    await page.evaluate(() => document.querySelector('#tutCapa')?.remove()).catch(() => {});
-    console.log('   (tutorial retirado del DOM para que no bloquee los clics)');
+    console.log('→ Tutorial del panel detectado, cerrando con "Saltar"...');
+    const btnSaltar = page.locator('#tutSalta');
+    if ((await btnSaltar.count()) > 0) {
+      await btnSaltar.click({ timeout: 5000 }).catch(() => {});
+      await page.waitForTimeout(600);
+    }
   }
+
+  await page.evaluate(() => {
+    if (document.getElementById('epxTutOff')) return;
+    const estilo = document.createElement('style');
+    estilo.id = 'epxTutOff';
+    estilo.textContent =
+      '.tut-velo,.tut-halo{pointer-events:none !important}#tutCapa{display:none !important}';
+    document.head.appendChild(estilo);
+    document.getElementById('tutCapa')?.remove();
+  }).catch(() => {});
 }
 
 async function login(page) {
@@ -209,10 +215,13 @@ async function extraerTablas(page) {
         if (tds.length >= 4) {
           const nombre = limpiarInterno(tds[0]?.textContent);
           const select = tds[2]?.querySelector('select.eqsel');
-          if (select) {
-            const valorActual = select.value || '';
-            const optionSelected = select.querySelector('option:checked') || select.querySelector('option[selected]');
-            const textoActual = limpiarInterno(optionSelected?.textContent) || (valorActual === '' ? 'Sin supervisor' : '');
+          if (select && nombre) {
+            // El id de la persona va en el onchange: epxAsignaSup('<uuid>', this.value).
+            // Sirve para volver a encontrar este select aunque la tabla se
+            // re-dibuje (la app la re-renderiza después de cada cambio).
+            const coincide = /epxAsignaSup\(\s*'([^']+)'/.exec(select.getAttribute('onchange') || '');
+            const optionSelected =
+              select.querySelector('option:checked') || select.querySelector('option[selected]');
 
             if (opcionesSupervisor.length === 0) {
               opcionesSupervisor = Array.from(select.options).map((opt) => ({
@@ -224,8 +233,9 @@ async function extraerTablas(page) {
             asignaciones.push({
               indexFila,
               nombre,
-              valorActual,
-              textoActual
+              personaId: coincide ? coincide[1] : '',
+              valorActual: select.value || '',
+              textoActual: limpiarInterno(optionSelected?.textContent)
             });
           }
         }
@@ -240,23 +250,15 @@ async function extraerTablas(page) {
   });
 }
 
-// Ubica la fila del DOM de una persona de "Asignaciones y entregas".
-// Prioriza el índice leído al inicio, pero valida el nombre contra el DOM vivo:
-// si la tabla se re-renderizó y cambió el orden, busca la fila por nombre
-// exacto para no tocar a otra persona por error.
-async function localizarFila(filasLoc, item) {
-  const total = await filasLoc.count();
-  const nombreDe = async (i) =>
-    limpiar(await filasLoc.nth(i).locator('td').first().textContent().catch(() => ''));
-
-  if (item.indexFila < total && (await nombreDe(item.indexFila)) === item.nombre) {
-    return filasLoc.nth(item.indexFila);
+// Relee las tablas con reintentos: la app re-dibuja el panel después de cada
+// cambio y durante ese rato la tabla de asignaciones puede quedar vacía.
+async function leerTablas(page, intentos = 40) {
+  for (let i = 0; i < intentos; i++) {
+    const datos = await extraerTablas(page).catch(() => null);
+    if (datos && datos.asignaciones.length > 0) return datos;
+    await page.waitForTimeout(500);
   }
-
-  for (let i = 0; i < total; i++) {
-    if ((await nombreDe(i)) === item.nombre) return filasLoc.nth(i);
-  }
-  return null;
+  return { fuentes: [], asignaciones: [], opcionesSupervisor: [] };
 }
 
 async function ejecutar() {
@@ -318,59 +320,30 @@ async function ejecutar() {
     let conteoNuevasAsignaciones = 0;
     let conteoErrores = 0;
 
-    // Raíz donde vive la tabla: el panel "gente" si existe, si no la página.
-    const panelGente = page.locator('#epxTabPan-gente');
-    const raiz = (await panelGente.count()) > 0 ? panelGente : page;
-    const filasLoc = raiz
-      .locator('table')
-      .filter({ has: page.locator('thead th:has-text("Supervisor")') })
-      .first()
-      .locator('tbody tr');
-
+    // ---- Armar el plan de cambios a partir de la foto inicial ----
+    const plan = [];
     for (const item of domData.asignaciones) {
       const nombreNorm = normalizarTexto(item.nombre);
-      const estaDescalificado = setDescalificados.has(nombreNorm);
       const estaSinSupervisor =
         item.valorActual === '' || normalizarTexto(item.textoActual) === 'sin supervisor';
 
-      const fila = await localizarFila(filasLoc, item);
-      if (!fila) {
-        console.warn(`⚠️ No se encontró la fila de "${item.nombre}" en "Asignaciones y entregas".`);
-        conteoErrores++;
-        continue;
-      }
-      const selectLoc = fila.locator('select.eqsel').first();
-
-      // ---- Descalificados: deben permanecer siempre en "Sin supervisor" ----
-      if (estaDescalificado) {
+      // Descalificados: siempre "Sin supervisor"
+      if (setDescalificados.has(nombreNorm)) {
         if (estaSinSupervisor) {
           conteoDescalificadosSinTocar++;
-          continue;
-        }
-        console.log(`⚠️ DESCALIFICADO con supervisor ("${item.textoActual}"): ${item.nombre} → "Sin supervisor".`);
-        if (DRY_RUN) {
-          conteoDescalificadosReseteados++;
-          continue;
-        }
-        try {
-          await selectLoc.selectOption({ value: '' });
-          await page.waitForTimeout(500);
-          conteoDescalificadosReseteados++;
-          console.log(`   ✓ ${item.nombre} restablecido a "Sin supervisor".`);
-        } catch (e) {
-          console.error(`   ❌ Error al restablecer ${item.nombre}: ${e.message}`);
-          conteoErrores++;
+        } else {
+          plan.push({ tipo: 'reset', item });
         }
         continue;
       }
 
-      // ---- No descalificados: NUNCA se toca un supervisor ya asignado ----
+      // No descalificados: nunca se toca un supervisor ya asignado
       if (!estaSinSupervisor) {
         conteoYaAsignadosRespetados++;
         continue;
       }
 
-      // ---- Sin supervisor: se asigna según la Fuente de "Su equipo" ----
+      // Sin supervisor: se asigna según la Fuente leída de "Su equipo"
       const fuente = mapaFuentes.get(nombreNorm) || 'sin fuente';
       const supervisorObjetivo = determinarSupervisorPorFuente(fuente);
       const valorObjetivo = mapaOpciones.get(normalizarTexto(supervisorObjetivo));
@@ -381,20 +354,78 @@ async function ejecutar() {
         continue;
       }
 
-      console.log(`→ ${item.nombre}: fuente "${fuente}" → supervisor "${supervisorObjetivo}"`);
-      if (DRY_RUN) {
-        conteoNuevasAsignaciones++;
+      plan.push({ tipo: 'asignar', item, fuente, supervisorObjetivo, valorObjetivo });
+    }
+
+    console.log(plan.length > 0 ? `📝 Plan: ${plan.length} cambio(s) por aplicar.` : '📝 Plan: no hay cambios por aplicar.');
+
+    // ---- Aplicar el plan ----
+    for (const paso of plan) {
+      const { item } = paso;
+
+      // La app re-dibuja la tabla después de cada cambio: se relee antes de
+      // cada paso y se vuelve a ubicar la persona por su id (el del onchange).
+      const estado = await leerTablas(page);
+      const actual =
+        estado.asignaciones.find((a) => a.personaId && a.personaId === item.personaId) ||
+        estado.asignaciones.find((a) => a.nombre === item.nombre) ||
+        estado.asignaciones.find((a) => normalizarTexto(a.nombre) === normalizarTexto(item.nombre));
+
+      if (!actual) {
+        console.warn(`⚠️ No se encontró a "${item.nombre}" en "Asignaciones y entregas".`);
+        conteoErrores++;
         continue;
       }
+
+      const ahoraSinSupervisor =
+        actual.valorActual === '' || normalizarTexto(actual.textoActual) === 'sin supervisor';
+
+      // Si otro proceso (o una corrida anterior) ya lo dejó como corresponde,
+      // no se toca nada.
+      if (paso.tipo === 'reset' && ahoraSinSupervisor) {
+        conteoDescalificadosSinTocar++;
+        continue;
+      }
+      if (paso.tipo === 'asignar' && !ahoraSinSupervisor) {
+        conteoYaAsignadosRespetados++;
+        continue;
+      }
+
+      if (paso.tipo === 'reset') {
+        console.log(`→ ${actual.nombre}: descalificado → "Sin supervisor"`);
+      } else {
+        console.log(`→ ${actual.nombre}: fuente "${paso.fuente}" → supervisor "${paso.supervisorObjetivo}"`);
+      }
+
+      if (DRY_RUN) {
+        if (paso.tipo === 'reset') conteoDescalificadosReseteados++;
+        else conteoNuevasAsignaciones++;
+        continue;
+      }
+
+      if (!actual.personaId) {
+        console.warn(`⚠️ "${actual.nombre}" no tiene id de persona en el onchange; no se puede cambiar.`);
+        conteoErrores++;
+        continue;
+      }
+
+      const valor = paso.tipo === 'reset' ? '' : paso.valorObjetivo;
+      const selectLoc = page.locator(`select.eqsel[onchange*="${actual.personaId}"]`).first();
+
       try {
         // selectOption dispara los eventos input/change: el onchange inline
         // (epxAsignaSup) se ejecuta solo, no hace falta forzarlo.
-        await selectLoc.selectOption({ value: valorObjetivo });
-        await page.waitForTimeout(600);
-        conteoNuevasAsignaciones++;
-        console.log(`   ✓ Asignación guardada para ${item.nombre}.`);
+        await selectLoc.selectOption({ value: valor });
+        await page.waitForTimeout(900);
+        if (paso.tipo === 'reset') {
+          conteoDescalificadosReseteados++;
+          console.log(`   ✓ ${actual.nombre} restablecido a "Sin supervisor".`);
+        } else {
+          conteoNuevasAsignaciones++;
+          console.log(`   ✓ Asignación guardada para ${actual.nombre}.`);
+        }
       } catch (e) {
-        console.error(`   ❌ Error al asignar ${item.nombre}: ${e.message}`);
+        console.error(`   ❌ Error al cambiar "${actual.nombre}": ${e.message}`);
         conteoErrores++;
       }
     }
