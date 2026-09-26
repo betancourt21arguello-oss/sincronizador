@@ -250,6 +250,14 @@ async function runDailyPodio() {
 
     console.log(`→ Escribiendo registros en la tabla "${TABLA_DESTINO}"...`);
     const escritos = await upsertDailyPodio(filas);
+
+    if (escritos === 0) {
+      throw new Error(
+        `No se pudo escribir ningún registro en "${TABLA_DESTINO}". ` +
+        'Verifica que la tabla exista (migración 0005) y que la key tenga permisos de escritura.'
+      );
+    }
+
     console.log(`✅ Finalizado con éxito: ${escritos}/${filas.length} registros guardados en "${TABLA_DESTINO}".`);
 
   } catch (error) {
