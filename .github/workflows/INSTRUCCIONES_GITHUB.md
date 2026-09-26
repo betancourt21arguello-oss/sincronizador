@@ -88,12 +88,37 @@ y los 14 días del sparkline) y guarda una fila por persona y fecha en la tabla
 1. Ejecuta la migración `supabase/migrations/0005_crear_tabla_daily_podio.sql`
    en el **SQL Editor** de Supabase (igual que las migraciones 0001–0004).
 2. Ejecuta también `supabase/migrations/0006_enriquecer_daily_podio.sql` para
-   agregar las métricas diarias reales y las vistas. **Sin esta migración el
-   scraper igual guarda las filas base, pero falla visiblemente al terminar**
-   (no deja pasar datos incompletos en silencio).
-3. **Requisito en el navegador del scraper:** el portal puede devolver el ranking
+   agregar las métricas diarias reales y las vistas, y luego
+   `0007_corregir_podio_recalcular.sql` (corrige un error que hacía fallar la
+   función: `round(double precision, int)` no existe en Postgres).
+   **Sin estas migraciones el scraper igual guarda las filas base, pero falla
+   visiblemente al terminar** (no deja pasar datos incompletos en silencio).
+3. Recomendado: `0008_mediana_activa_daily_podio.sql` (ver "mediana activa").
+4. **Requisito en el navegador del scraper:** el portal puede devolver el ranking
    vacío si el usuario no tiene la vista correcta; si esto ocurre revisa
    `diag_daily_podio.js` (solo lectura).
+
+### ⚠️ Por qué existe la mediana activa (importante)
+
+En la mayoría de los días **más de la mitad del equipo tiene 0,0 h**
+(el 25 sep: 61 de 81 personas; el 19 y el 24: las 81). Por eso la mediana de
+todo el equipo es **0** y `ratio_vs_mediana_dia` queda **NULL en el 100 % de las
+filas**: dividir por una mediana de 0 no tiene sentido.
+
+La **mediana activa** (0008) es la mediana *solo entre quienes sí produjeron*
+ese día. Esa es la referencia con la que realmente se puede comparar a alguien:
+
+| Columna | Cuándo sirve |
+|---|---|
+| `mediana_equipo_dia` | Ver cómo está el equipo en conjunto. Casi siempre 0. |
+| `ratio_vs_mediana_dia` | **NULL en la práctica** (mediana 0). No usar como métrica. |
+| `mediana_activa_dia` | Referencia útil entre quienes produjeron. |
+| `ratio_vs_mediana_activa_dia` | **Esta es la que hay que usar.** `0` = no produjo ese día. |
+| `personas_activas_dia` | Cuántas personas produjeron (contexto del ratio). |
+| `rank_dia` | Útil siempre: no depende de la mediana. |
+
+Un día con `personas_activas_dia = 0` significa que nadie produjo; ahí todos los
+ratios quedan NULL y el `rank_dia` es 1 para todos (empate real).
 
 ### Qué mide realmente cada columna
 
@@ -135,9 +160,10 @@ en corridas distintas.
 ### Probar localmente
 
 ```bash
-npm run test:daily     # pruebas del parser (offline)
-node diag_daily_podio.js   # extracción real, sin escribir en Supabase
-npm run daily:podio    # sincronización completa (requiere la tabla creada)
+npm run test:daily     # pruebas del parser y del upsert (offline)
+node diag_daily_podio.js      # extracción real, sin escribir en Supabase
+node diag_daily_podio_datos.js # validación de calidad de lo guardado en Supabase
+npm run daily:podio     # sincronización completa (requiere las migraciones)
 ```
 
 ### Consultas útiles en Supabase
