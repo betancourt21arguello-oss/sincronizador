@@ -108,10 +108,14 @@ BEGIN
       WHERE d.fecha = v_objetivo
     )
     UPDATE public.daily_podio d
-    SET mediana_equipo_dia   = s.mediana,
+    SET mediana_equipo_dia   = ROUND(s.mediana::NUMERIC, 2),
         total_equipo_dia     = s.total,
         ratio_vs_mediana_dia = CASE
-                                WHEN s.mediana > 0 THEN ROUND(d.horas_del_dia / s.mediana, 2)
+                                -- El cast a NUMERIC es obligatorio: percentile_cont
+                                -- devuelve double precision y en Postgres
+                                -- round(double precision, integer) NO existe.
+                                WHEN s.mediana > 0
+                                  THEN ROUND((d.horas_del_dia / s.mediana)::NUMERIC, 2)
                                 ELSE NULL
                               END,
         delta_vs_mediana_dia = d.horas_del_dia - ROUND(s.mediana::NUMERIC, 2)

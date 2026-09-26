@@ -198,14 +198,29 @@ async function recalcularMetricas(filas) {
 
   if (error) {
     // No debe abortar el proceso: las filas base ya quedaron guardadas.
-    console.warn(`⚠️ No se pudo recalcular las métricas diarias: ${error.message}`);
-    console.warn('   (Revisa que la migración 0006 esté aplicada en Supabase)');
-    return null;
+    // Pero SÍ debe quedar registrado como advertencia visible.
+    console.warn(`⚠️ No se pudieron recalcular las métricas diarias: ${error.message}`);
+    console.warn('   Revisa que las migraciones 0006/0007 estén aplicadas en Supabase.');
+    console.warn('   Las columnas mediana_equipo_dia / rank_dia / ratio_vs_mediana_dia');
+    console.warn('   quedarán en NULL hasta que se corrija.');
+    return { ok: false, error: error.message };
   }
 
-  const totalFilas = Array.isArray(data) ? data.reduce((acc, r) => acc + (r.filas || 0), 0) : 0;
-  console.log(`✅ Métricas diarias recalculadas para ${totalFilas} fila(s).`);
-  return data;
+  // Validar que realmente se recalculó algo. Antes esto se reportaba como
+  // éxito aunque la función no hubiera procesado ninguna fila.
+  const fechasProcesadas = Array.isArray(data) ? data.length : 0;
+  const filasProcesadas = Array.isArray(data)
+    ? data.reduce((acc, r) => acc + (r.filas_procesadas || 0), 0)
+    : 0;
+
+  if (fechasProcesadas === 0 || filasProcesadas === 0) {
+    console.warn('⚠️ La función podio_recalcular respondió sin procesar filas.');
+    console.warn('   Las columnas calculadas (mediana, rank, ratio) siguen sin valores.');
+    return { ok: false, error: 'sin filas procesadas' };
+  }
+
+  console.log(`✅ Métricas diarias recalculadas: ${fechasProcesadas} día(s), ${filasProcesadas} fila(s).`);
+  return { ok: true, fechas: fechasProcesadas, filas: filasProcesadas };
 }
 
 // --- Upsert por lotes en Supabase con clave primaria compuesta (fecha, nombre) ---
@@ -300,8 +315,19 @@ async function runDailyPodio() {
 
     console.log(`✅ Finalizado con éxito: ${escritos}/${filas.length} registros guardados en "${TABLA_DESTINO}".`);
 
-    // Métricas derivadas (mediana del equipo, ratio, delta, rank) en Postgres
-    await recalcularMetricas(filas);
+    // Métricas derivadas (mediana del equipo, ratio, delta, rank) en Postgres.
+    // Si fallan, la corrida se marca como error: las filas base ya están
+    // guardadas, pero el paso siguiente (corregir y recalcular) es necesario
+    // para que el dataset quede completo.
+    const recalculo = await recalcularMetricas(filas);
+    if (!recalculo || !recalculo.ok) {
+      throw new Error(
+        'Las métricas diarias no se pudieron recalcular. ' +
+        'Revisa las migraciones 0006/0007 y ejecuta ' +
+        'SELECT * FROM podio_recalcular(NULL); en Supabase. ' +
+        `Detalle: ${recalculo ? recalculo.error : 'sin respuesta'}`
+      );
+    }
 
     // Resumen corto de lo que quedó en la base
     const fechas = [...new Set(filas.map(f => f.fecha))].sort();

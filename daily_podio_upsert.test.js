@@ -157,6 +157,72 @@ async function main() {
     console.log('✅ fallos individuales → contados, avisados y el resto se escribe igual');
   }
 
+  // ---- Caso 4: recalcularMetricas detecta una función que no procesa nada ----
+  {
+    // Mock: la función devuelve un error de Postgres
+    const mock = crearMockSupabase();
+    mock.rpc = async () => ({ data: null, error: { message: 'function does not exist' } });
+    const { recalcularMetricas } = cargarScraperConMock(mock);
+    const filas = generarFilas(4);
+
+    const warnOriginal = console.warn;
+    const avisos = [];
+    console.warn = (m) => avisos.push(String(m));
+    let res;
+    try {
+      res = await recalcularMetricas(filas);
+    } finally {
+      console.warn = warnOriginal;
+    }
+
+    assert.strictEqual(res.ok, false, 'Debe reportar fallo si la RPC da error');
+    assert.ok(avisos.some(a => a.includes('function does not exist')), 'Debe mostrar el error de Postgres');
+    assert.ok(avisos.some(a => a.includes('0006/0007')), 'Debe indicar qué migraciones revisar');
+    console.log('✅ RPC con error → detectado y avisado (no se reporta éxito falso)');
+  }
+
+  // ---- Caso 5: recalcularMetricasOk detecta respuesta vacía ----
+  {
+    const mock = crearMockSupabase();
+    mock.rpc = async () => ({ data: [], error: null });
+    const { recalcularMetricas } = cargarScraperConMock(mock);
+
+    const warnOriginal = console.warn;
+    const avisos = [];
+    console.warn = (m) => avisos.push(String(m));
+    let res;
+    try {
+      res = await recalcularMetricas(generarFilas(4));
+    } finally {
+      console.warn = warnOriginal;
+    }
+
+    assert.strictEqual(res.ok, false, 'Debe reportar fallo si no se procesó ninguna fecha');
+    assert.ok(avisos.some(a => a.includes('sin procesar filas')), 'Debe avisar que no procesó filas');
+    console.log('✅ RPC vacía → detectada (antes se reportaba como éxito con 0 filas)');
+  }
+
+  // ---- Caso 6: recalcularMetricasOk cuenta bien lo procesado ----
+  {
+    const mock = crearMockSupabase();
+    mock.rpc = async () => ({
+      data: [
+        { fecha_procesada: '2026-09-25', filas_procesadas: 81 },
+        { fecha_procesada: '2026-09-26', filas_procesadas: 81 }
+      ],
+      error: null
+    });
+    const { recalcularMetricas } = cargarScraperConMock(mock);
+
+    const filas = generarFilas(162);
+    const res = await recalcularMetricas(filas);
+
+    assert.strictEqual(res.ok, true, 'Debe reportar éxito');
+    assert.strictEqual(res.fechas, 2, 'Debe contar 2 fechas');
+    assert.strictEqual(res.filas, 162, 'Debe sumar 162 filas');
+    console.log('✅ RPC correcta → 2 fechas / 162 filas contabilizadas');
+  }
+
   console.log('✅ Todas las pruebas de upsert de daily_podio pasaron correctamente.');
 }
 
