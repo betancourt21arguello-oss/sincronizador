@@ -87,9 +87,42 @@ y los 14 días del sparkline) y guarda una fila por persona y fecha en la tabla
 
 1. Ejecuta la migración `supabase/migrations/0005_crear_tabla_daily_podio.sql`
    en el **SQL Editor** de Supabase (igual que las migraciones 0001–0004).
-2. **Requisito en el navegador del scraper:** el portal puede devolver el ranking
+2. Ejecuta también `supabase/migrations/0006_enriquecer_daily_podio.sql` para
+   agregar las métricas diarias reales y las vistas. **Sin esta migración el
+   scraper igual guarda las filas base, pero falla visiblemente al terminar**
+   (no deja pasar datos incompletos en silencio).
+3. **Requisito en el navegador del scraper:** el portal puede devolver el ranking
    vacío si el usuario no tiene la vista correcta; si esto ocurre revisa
    `diag_daily_podio.js` (solo lectura).
+
+### Qué mide realmente cada columna
+
+El sitio muestra en cada fila un **promedio de periodo**, no el valor de cada día.
+Guardar ese promedio en las 14 filas sugería falsamente que ese era el valor
+diario. Por eso las columnas quedan separadas:
+
+| Columna | Significado |
+|---|---|
+| `horas_del_dia` | **Valor diario real** del tooltip. Precisión del origen: 1 decimal. |
+| `horas_por_dia` | Promedio de **periodo** del sitio (no diario). |
+| `frente_al_resto` | Ratio de **periodo** del sitio (no diario). |
+| `promedio_ventana_14d` | Promedio **calculado** de los 14 días visibles. |
+| `ratio_vs_mediana_dia` | Ratio **diario** real frente a la mediana del equipo. |
+| `mediana_equipo_dia` | Mediana de horas de **todo el equipo** ese día (no la da el sitio). |
+| `rank_dia` | Posición ese día; 1 = más horas (empates comparten posición). |
+| `periodo_dias` / `periodo_total_horas` | Total histórico del sitio con su ventana **variable** (2 a 26 días). |
+| `es_provisional` | `true` en el día en curso: la producción aún no consolidó. |
+
+> La precisión de `horas_del_dia` (1 decimal) es la máxima que expone el portal.
+> El `<polyline>` del sparkline se dibuja a partir del valor ya redondeado con
+> escala propia por fila, así que **no** permite recuperar más decimales sin
+> inventarlos. Lo que sí se agrega es precisión *derivada*: la mediana, el ratio
+> y el rank diarios se calculan sobre los datos reales de todo el equipo.
+
+Las métricas derivadas se recalculan en Postgres con
+`supabase.rpc('podio_recalcular', { p_fechas: [...] })` al final de cada corrida,
+de modo que las 14 fechas quedan consistentes entre sí aunque se hayan guardado
+en corridas distintas.
 
 ### Workflow
 
@@ -109,6 +142,30 @@ npm run daily:podio    # sincronización completa (requiere la tabla creada)
 
 ### Consultas útiles en Supabase
 
+La migración 0006 crea tres vistas listas para usar:
+
+```sql
+-- Podio de HOY con métricas diarias reales
+SELECT nombre, horas_del_dia, rank_dia, mediana_equipo_dia,
+       ratio_vs_mediana_dia, es_provisional
+FROM podio_hoy
+ORDER BY rank_dia NULLS LAST;
+
+-- Una fila por persona (ideal para reportes)
+SELECT nombre, horas_total, horas_promedio, mejor_dia,
+       dias_con_produccion, dias_en_cero, pct_dias_activos
+FROM podio_resumen_personas
+ORDER BY horas_total DESC;
+
+-- Evolución del equipo día a día
+SELECT * FROM podio_evolucion_diaria ORDER BY fecha;
+
+-- Recalcular manualmente (por ejemplo tras una carga masiva)
+SELECT * FROM podio_recalcular(NULL);
+```
+
+Consultas directas sobre la tabla:
+
 ```sql
 -- Días acumulados por persona
 SELECT nombre, COUNT(DISTINCT fecha) AS dias, MIN(fecha), MAX(fecha)
@@ -117,11 +174,18 @@ GROUP BY nombre
 ORDER BY dias DESC;
 
 -- Horas por día de una persona en el último mes
-SELECT fecha, horas_del_dia
+SELECT fecha, horas_del_dia, rank_dia, delta_vs_mediana_dia
 FROM daily_podio
 WHERE nombre = 'Maite Lorena Chacon Macias'
   AND fecha >= now() - interval '30 days'
 ORDER BY fecha;
+
+-- Días en que el equipo no produjo nada
+SELECT fecha, COUNT(*) AS personas_en_cero
+FROM daily_podio
+WHERE horas_del_dia = 0
+GROUP BY fecha
+ORDER BY fecha DESC;
 ```
 
 > ⚠️ Nunca subas el `.env` al repositorio. Está excluido por `.gitignore`.
