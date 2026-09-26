@@ -74,4 +74,54 @@ Crea un archivo `.env` en la raíz del proyecto con tus 4 variables y ejecuta:
 node index.js
 ```
 
+
+---
+
+## 7. Scraper Daily Podio (`daily_podio.js`)
+
+Extrae la tabla **"Ranking de su gente"** (persona, horas por día, frente al resto
+y los 14 días del sparkline) y guarda una fila por persona y fecha en la tabla
+`daily_podio` de Supabase.
+
+### Antes de activarlo
+
+1. Ejecuta la migración `supabase/migrations/0005_crear_tabla_daily_podio.sql`
+   en el **SQL Editor** de Supabase (igual que las migraciones 0001–0004).
+2. **Requisito en el navegador del scraper:** el portal puede devolver el ranking
+   vacío si el usuario no tiene la vista correcta; si esto ocurre revisa
+   `diag_daily_podio.js` (solo lectura).
+
+### Workflow
+
+- Archivo: `.github/workflows/daily-podio.yml`
+- Corre **cada hora de 7:00 AM a 7:00 PM** y a las **8:00 PM** hora de Venezuela (UTC-4):
+  - `0 11-23 * * *` → 7 AM … 7 PM (Venezuela)
+  - `0 0 * * *`    → 8 PM (Venezuela) — corrida de cierre del día
+- Usa los **mismos 4 secrets** ya configurados.
+
+### Probar localmente
+
+```bash
+npm run test:daily     # pruebas del parser (offline)
+node diag_daily_podio.js   # extracción real, sin escribir en Supabase
+npm run daily:podio    # sincronización completa (requiere la tabla creada)
+```
+
+### Consultas útiles en Supabase
+
+```sql
+-- Días acumulados por persona
+SELECT nombre, COUNT(DISTINCT fecha) AS dias, MIN(fecha), MAX(fecha)
+FROM daily_podio
+GROUP BY nombre
+ORDER BY dias DESC;
+
+-- Horas por día de una persona en el último mes
+SELECT fecha, horas_del_dia
+FROM daily_podio
+WHERE nombre = 'Maite Lorena Chacon Macias'
+  AND fecha >= now() - interval '30 days'
+ORDER BY fecha;
+```
+
 > ⚠️ Nunca subas el `.env` al repositorio. Está excluido por `.gitignore`.

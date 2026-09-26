@@ -1,0 +1,40 @@
+name: Scraper Daily Podio
+
+on:
+  schedule:
+    # Cada hora entre las 7:00 AM y las 7:00 PM hora de Venezuela (UTC-4)
+    # 7 AM VZ = 11:00 UTC ... 7 PM VZ = 23:00 UTC
+    - cron: '0 11-23 * * *'
+    # Cierre / Consolidado final del día a las 8:00 PM hora de Venezuela (UTC-4)
+    # 8 PM VZ = 00:00 UTC (medianoche UTC)
+    - cron: '0 0 * * *'
+  workflow_dispatch:
+
+jobs:
+  daily-podio:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout del repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Instalar dependencias
+        run: npm ci
+
+      - name: Instalar navegador de Playwright
+        run: npx playwright install --with-deps chromium
+
+      - name: Ejecutar scraper daily_podio
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          EMPOWER_EMAIL: ${{ secrets.EMPOWER_EMAIL }}
+          EMPOWER_PASS: ${{ secrets.EMPOWER_PASS }}
+        run: node daily_podio.js
