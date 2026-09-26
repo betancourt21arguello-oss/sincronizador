@@ -4,6 +4,8 @@ const {
   prepararFilasDailyPodio,
   ajustarAnioVentana,
   obtenerHoyCaracas,
+  parsearNotaPeriodo,
+  parsearAriaSparkline,
   MESES
 } = require('./daily_podio_parser');
 
@@ -131,5 +133,80 @@ assert.deepStrictEqual(fechasEnero, [
 // Test 8: obtenerHoyCaracas devuelve formato YYYY-MM-DD
 const hoy = obtenerHoyCaracas(new Date('2026-09-26T12:00:00Z'));
 assert.strictEqual(hoy, '2026-09-26', 'La fecha de Caracas debe formatearse YYYY-MM-DD');
+
+// Test 9: parsearNotaPeriodo extrae el total histórico y su ventana variable
+// (datos reales del sitio: la ventana NO siempre es 14 días)
+assert.deepStrictEqual(parsearNotaPeriodo('0,7 h en 17 días'), { total: 0.7, dias: 17 });
+assert.deepStrictEqual(parsearNotaPeriodo('1,3 h en 26 días'), { total: 1.3, dias: 26 });
+assert.deepStrictEqual(parsearNotaPeriodo('0,0 h en 3 días'), { total: 0, dias: 3 });
+assert.deepStrictEqual(parsearNotaPeriodo('4,8 h en 26 días'), { total: 4.8, dias: 26 });
+assert.deepStrictEqual(parsearNotaPeriodo(''), { total: null, dias: null });
+assert.deepStrictEqual(parsearNotaPeriodo(null), { total: null, dias: null });
+assert.deepStrictEqual(parsearNotaPeriodo('sin números'), { total: null, dias: null });
+
+// Test 10: parsearAriaSparkline extrae el total de la ventana y el mejor día
+const ariaReal =
+  '14 días, del 13 sep al 26 sep: 0,7 h en total, el mejor día 0,5 h. ' +
+  'Día por día: 0,0; 0,0; 0,5; 0,0; 0,2;';
+assert.deepStrictEqual(parsearAriaSparkline(ariaReal), { total: 0.7, mejor: 0.5, dias: 14 });
+assert.deepStrictEqual(parsearAriaSparkline(''), { total: null, mejor: null, dias: null });
+assert.deepStrictEqual(parsearAriaSparkline(null), { total: null, mejor: null, dias: null });
+
+// Test 11: las columnas nuevas se calculan bien en cada fila
+const itemsEnriquecidos = [
+  {
+    nombre: 'Maite Lorena Chacon Macias',
+    nota: 'con el celular desde el 11 sep',
+    horas_por_dia: '2,2 h',
+    horas_nota: '35,0 h en 26 días',
+    frente_al_resto: '163,4 veces la mediana',
+    clasificacion: '',
+    aria: '14 días, del 13 sep al 26 sep: 35,0 h en total, el mejor día 6,5 h. Día por día: ...',
+    sparkline_titles: [
+      'dom 13 sep: 2,2 h',
+      'lun 14 sep: 0,0 h',
+      'mar 15 sep: 4,5 h',
+      'sáb 26 sep: 0,0 h'
+    ]
+  }
+];
+
+const filasEnriquecidas = prepararFilasDailyPodio(itemsEnriquecidos, 2026, '2026-09-26');
+assert.strictEqual(filasEnriquecidas.length, 4);
+
+const maite = filasEnriquecidas.find(f => f.fecha === '2026-09-15');
+// Agregados reales de la ventana: 2,2 + 0 + 4,5 + 0 = 6,7 → promedio 1,675 → 1,68
+assert.strictEqual(maite.suma_ventana_14d, 6.7, 'Debe sumar los días visibles');
+assert.strictEqual(maite.promedio_ventana_14d, 1.68, 'Debe calcular el promedio de la ventana');
+assert.strictEqual(maite.dias_con_produccion, 2, 'Debe contar solo los días con horas > 0');
+// Datos del periodo que antes se perdían
+assert.strictEqual(maite.periodo_dias, 26, 'Debe extraer la ventana del periodo');
+assert.strictEqual(maite.periodo_total_horas, 35, 'Debe extraer el total del periodo');
+assert.strictEqual(maite.total_14d, 35, 'Debe extraer el total de la ventana 14d del aria-label');
+assert.strictEqual(maite.mejor_dia_14d, 6.5, 'Debe extraer el mejor día del aria-label');
+assert.strictEqual(maite.nota_perfil, 'con el celular desde el 11 sep', 'Debe conservar la nota de perfil');
+
+// El día en curso se marca como provisional; los días ya cerrados, no
+assert.strictEqual(maite.es_provisional, false, 'Un día ya cerrado no es provisional');
+const filaHoy = filasEnriquecidas.find(f => f.fecha === '2026-09-26');
+assert.strictEqual(filaHoy.es_provisional, true, 'El día de hoy debe marcarse provisional');
+
+// Test 12: sin nota de periodo ni aria, las columnas quedan en null sin romper
+const filasSinExtras = prepararFilasDailyPodio([{
+  nombre: 'Persona Sin Extras',
+  horas_por_dia: '1,0 h',
+  frente_al_resto: '2,0 veces la mediana',
+  clasificacion: '',
+  sparkline_titles: ['dom 13 sep: 1,0 h', 'lun 14 sep: 2,0 h']
+}], 2026, '2026-09-26');
+const p = filasSinExtras[0];
+assert.strictEqual(p.periodo_dias, null, 'Sin nota de periodo debe quedar null');
+assert.strictEqual(p.periodo_total_horas, null, 'Sin nota de periodo debe quedar null');
+assert.strictEqual(p.total_14d, null, 'Sin aria-label debe quedar null');
+assert.strictEqual(p.nota_perfil, null, 'Sin nota de perfil debe quedar null');
+// Pero el mejor día se calcula de todos modos desde los títulos
+assert.strictEqual(p.mejor_dia_14d, 2, 'El mejor día se calcula aunque no haya aria-label');
+assert.strictEqual(p.suma_ventana_14d, 3, 'Debe seguir calculando la suma');
+assert.strictEqual(p.promedio_ventana_14d, 1.5, 'Debe seguir calculando el promedio');
 
 console.log('✅ Todas las pruebas de daily_podio pasaron correctamente.');

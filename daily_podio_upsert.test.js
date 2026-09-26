@@ -105,6 +105,31 @@ async function main() {
     console.log('✅ lote fallido → 50 reintentos fila por fila, sin perder datos');
   }
 
+  // ---- Caso 2b: el reintento paralelo respeta el total de filas ----
+  {
+    // 3 lotes de 200; el primero falla -> 200 reintentos individuales
+    const mock = crearMockSupabase({ lotesQueFallan: [0] });
+    const { upsertDailyPodio } = cargarScraperConMock(mock);
+    const filas = generarFilas(600);
+
+    const warnOriginal = console.warn;
+    const errorOriginal = console.error;
+    console.warn = () => {};
+    console.error = () => {};
+    let escritos;
+    try {
+      escritos = await upsertDailyPodio(filas);
+    } finally {
+      console.warn = warnOriginal;
+      console.error = errorOriginal;
+    }
+
+    assert.strictEqual(escritos, 600, 'Los 600 registros deben escribirse pese al fallo del 1er lote');
+    assert.strictEqual(mock.llamadas.length, 3 + 200,
+      'Debe haber 3 lotes + 200 reintentos del lote que falló');
+    console.log('✅ reintento paralelo → 200 reintentos en grupos, todas las filas guardadas');
+  }
+
   // ---- Caso 3: fallos individuales persistentes → se cuentan y se avisan ----
   {
     const filas = generarFilas(3);

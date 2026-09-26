@@ -133,9 +133,14 @@ async function extraerRanking(page) {
       const nombre = limpiar(nombreB ? nombreB.textContent : tdQuien?.textContent);
       if (!nombre) continue;
 
+      // Nota de perfil bajo el nombre, ej: "con el celular desde el 11 sep"
+      const nota = limpiar(tdQuien?.querySelector('.ps')?.textContent || '');
+
       const tdHoras = tr.querySelector('td.epx-rank-num, td[data-l="Horas por día"]') || tr.querySelectorAll('td')[1];
       const horasB = tdHoras ? tdHoras.querySelector('b') : null;
       const horasPorDia = limpiar(horasB ? horasB.textContent : tdHoras?.textContent);
+      // Total historico con ventana variable (2 a 26 dias segun ingreso)
+      const horasNota = limpiar(tdHoras?.querySelector('.ps')?.textContent || '');
 
       const tdFrente = tr.querySelector('td[data-l="Frente al resto"]') || tr.querySelectorAll('td')[2];
       let frenteAlResto = '';
@@ -165,9 +170,12 @@ async function extraerRanking(page) {
 
       resultados.push({
         nombre,
+        nota,
         horas_por_dia: horasPorDia,
+        horas_nota: horasNota,
         frente_al_resto: frenteAlResto,
         clasificacion,
+        aria: tdSpark?.querySelector('svg.epx-spark')?.getAttribute('aria-label') || null,
         sparkline_titles: titles
       });
     }
@@ -176,6 +184,28 @@ async function extraerRanking(page) {
   });
 
   return items;
+}
+
+// --- Recalcular métricas diarias en Postgres (mediana, ratio, delta, rank) ---
+// Se hace del lado de la base para que las 14 fechas queden consistentes entre
+// sí con el equipo completo, y no dependan del estado de corridas anteriores.
+async function recalcularMetricas(filas) {
+  const fechas = [...new Set(filas.map(f => f.fecha))].sort();
+  if (fechas.length === 0) return null;
+
+  console.log(`→ Recalculando mediana/ratio/rank de ${fechas.length} día(s) en Postgres...`);
+  const { data, error } = await supabase.rpc('podio_recalcular', { p_fechas: fechas });
+
+  if (error) {
+    // No debe abortar el proceso: las filas base ya quedaron guardadas.
+    console.warn(`⚠️ No se pudo recalcular las métricas diarias: ${error.message}`);
+    console.warn('   (Revisa que la migración 0006 esté aplicada en Supabase)');
+    return null;
+  }
+
+  const totalFilas = Array.isArray(data) ? data.reduce((acc, r) => acc + (r.filas || 0), 0) : 0;
+  console.log(`✅ Métricas diarias recalculadas para ${totalFilas} fila(s).`);
+  return data;
 }
 
 // --- Upsert por lotes en Supabase con clave primaria compuesta (fecha, nombre) ---
@@ -197,16 +227,26 @@ async function upsertDailyPodio(filas) {
     const numLote = Math.floor(i / TAMANO_LOTE) + 1;
     console.warn(`⚠️ Lote ${numLote} de daily_podio falló (${error.message}). Reintentando fila por fila...`);
 
-    for (const fila of lote) {
-      const { error: errFila } = await supabase
-        .from(TABLA_DESTINO)
-        .upsert(fila, { onConflict: 'fecha,nombre' });
-
-      if (errFila) {
-        errores++;
-        console.error(`   ❌ [${fila.fecha}] ${fila.nombre}: ${errFila.message}`);
-      } else {
-        escritos++;
+    // Reintento en paralelo (limitado) en vez de uno por uno: con 1134 filas
+    // secuenciales la corrida tardaba más de 3 minutos.
+    const CONCURRENCIA = 10;
+    for (let j = 0; j < lote.length; j += CONCURRENCIA) {
+      const grupo = lote.slice(j, j + CONCURRENCIA);
+      const resultados = await Promise.all(
+        grupo.map(async (fila) => {
+          const { error: errFila } = await supabase
+            .from(TABLA_DESTINO)
+            .upsert(fila, { onConflict: 'fecha,nombre' });
+          return { fila, error: errFila };
+        })
+      );
+      for (const r of resultados) {
+        if (r.error) {
+          errores++;
+          console.error(`   ❌ [${r.fila.fecha}] ${r.fila.nombre}: ${r.error.message}`);
+        } else {
+          escritos++;
+        }
       }
     }
   }
@@ -260,6 +300,16 @@ async function runDailyPodio() {
 
     console.log(`✅ Finalizado con éxito: ${escritos}/${filas.length} registros guardados en "${TABLA_DESTINO}".`);
 
+    // Métricas derivadas (mediana del equipo, ratio, delta, rank) en Postgres
+    await recalcularMetricas(filas);
+
+    // Resumen corto de lo que quedó en la base
+    const fechas = [...new Set(filas.map(f => f.fecha))].sort();
+    console.log(`🗓️  Ventana guardada: ${fechas[0]} → ${fechas[fechas.length - 1]} (${fechas.length} días)`);
+    console.log(`ℹ️  Consultas rápidas: SELECT * FROM podio_hoy;`);
+    console.log(`ℹ️  Por persona:       SELECT * FROM podio_resumen_personas ORDER BY horas_total DESC;`);
+    console.log(`ℹ️  Evolución diaria:  SELECT * FROM podio_evolucion_diaria ORDER BY fecha;`);
+
   } catch (error) {
     console.error('❌ Error fatal en daily_podio:', error.message);
     process.exit(1);
@@ -279,6 +329,7 @@ module.exports = {
   runDailyPodio,
   extraerRanking,
   upsertDailyPodio,
+  recalcularMetricas,
   login,
   cerrarCookies,
   cerrarTutorial
