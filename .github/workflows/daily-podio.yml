@@ -61,7 +61,12 @@ jobs:
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
         # Recalcula las ultimas 6 semanas (domingo 20:01 -> domingo 20:00 VZ).
         # Es idempotente: siempre recalcula desde daily_podio y pisa el snapshot.
-        # Falla ruidosamente si la migracion 0009 todavia no esta aplicada.
+        #
+        # continue-on-error a proposito: este paso depende de la migracion 0009.
+        # Si falta, el job NO debe verse en rojo, porque rojo significa "el scrape
+        # fallo" y eso es lo que hay que vigilar. Las horas ya quedaron guardadas
+        # en el paso anterior; que falte el agregado semanal no las afecta.
+        continue-on-error: true
         run: node podio_semanal.js --semanas 6
 
       - name: Resumir resultado
