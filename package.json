@@ -17,7 +17,10 @@
     "podio:verificar": "node verificar_podio.js",
     "podio:verificar:rapido": "node verificar_podio.js --rapido",
     "migraciones": "node aplicar_migraciones.js",
-    "test:podio": "node podio.test.js"
+    "test:podio": "node podio.test.js",
+    "test:podio:semanal": "node podio_semanal.test.js",
+    "podio:semanal:ref": "node ref_semanal.js",
+    "test:podio:todo": "node podio.test.js && node podio_semanal.test.js && node ref_semanal.js"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.45.0",

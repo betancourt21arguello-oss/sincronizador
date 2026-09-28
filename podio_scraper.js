@@ -241,6 +241,16 @@ async function pedirTramo(page, token, pDesde, pHasta, intentos = 3) {
  */
 async function traerRango(page, token, desde, hasta) {
   const celdas = new Map();
+
+  // La RPC puede devolver el MISMO nombre mas de una vez (hoy: 2 casos). Como la
+  // clave es "fecha|nombre", la segunda fila pisa a la primera y una persona se
+  // pierde en silencio. Se cuentan los choques para poder avisar en vez de
+  // fingir que todo salio bien.
+  // Nombres que la RPC devolvio duplicados DENTRO de una misma respuesta. Como la
+  // clave de escritura es (fecha, nombre), de esas filas solo sobrevive una: se
+  // avisa en vez de reportar un OK limpio.
+  const repetidos = new Set();
+
   const tramoInicial = sumarDias(desde, DIAS_SERIE - 1);
 
   // El primer tramo arranca en desde+13 para cubrir desde el primer dia. Despues
@@ -261,9 +271,28 @@ async function traerRango(page, token, desde, hasta) {
       continue;
     }
 
+    // El conteo de nombres es POR TRAMO. Los tramos se solapan 1 dia a
+    // proposito, asi que la misma persona aparece en varios tramos: llevar el
+    // registro global marcaba a todo el equipo como duplicado. Lo que se busca
+    // es que DENTRO de una misma respuesta haya dos filas con el mismo nombre.
+    const vistosEnEsteTramo = new Set();
+
     for (const f of r.data || []) {
       const nombre = normalizarNombre(f.nombre);
       if (!nombre) continue;
+
+      // Choque de nombre dentro de la misma respuesta: al escribir por
+      // "fecha|nombre" solo queda una de las dos filas.
+      if (vistosEnEsteTramo.has(nombre)) {
+        if (!repetidos.has(nombre)) {
+          repetidos.add(nombre);
+          console.warn(
+            `   AVISO: "${nombre}" viene 2+ veces en la misma respuesta de la RPC ` +
+              `(tramo ${pHasta}). Se guardara una sola: la ultima.`
+          );
+        }
+      }
+      vistosEnEsteTramo.add(nombre);
 
       const s = Array.isArray(f.serie_horas) ? f.serie_horas : [];
       const sa = Array.isArray(f.serie_aprobadas) ? f.serie_aprobadas : [];
@@ -288,7 +317,7 @@ async function traerRango(page, token, desde, hasta) {
     await page.waitForTimeout(ESPERA_MS);
   }
 
-  return { celdas: [...celdas.values()], fallidos };
+  return { celdas: [...celdas.values()], fallidos, repetidos: [...repetidos] };
 }
 
 /**
@@ -508,7 +537,7 @@ async function run(opciones = {}) {
     const token = await obtenerToken(page);
     if (!token) throw new Error('No se encontro el token de sesion en localStorage.');
 
-    const { celdas, fallidos } = await traerRango(page, token, desde, hoy);
+    const { celdas, fallidos, repetidos } = await traerRango(page, token, desde, hoy);
     if (celdas.length === 0) throw new Error('La RPC no devolvio ninguna celda.');
 
     const filas = prepararFilas(celdas, hoy);
@@ -542,6 +571,16 @@ async function run(opciones = {}) {
     if (fallidos.length) {
       console.warn(
         `ATENCION: ${fallidos.length} tramo(s) fallaron y quedan huecos: ${fallidos.join(', ')}`
+      );
+    }
+    if (repetidos.length) {
+      // La RPC devolvio el mismo nombre mas de una vez. Como la clave de
+      // escritura es (fecha, nombre), solo se guarda una de las dos filas y la
+      // otra se pierde. Se avisa en vez de reportar un OK limpio.
+      console.warn(
+        `ATENCION: ${repetidos.length} nombre(s) vinieron duplicados en la RPC; ` +
+          'se guardo una sola version de cada uno. Revisar en el portal:\n     - ' +
+          repetidos.join('\n     - ')
       );
     }
 

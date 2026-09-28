@@ -135,8 +135,20 @@ function claveComparacion(nombre) {
 const DIAS_POR_SEMANA = 8;
 
 /**
- * El domingo de CIERRE de la semana a la que pertenece una fecha.
- * Los domingos cierran su PROPIA semana (termina a las 20:00 de ese mismo dia).
+ * El domingo de CIERRE de la semana a la que pertenece una fecha, en el sentido de
+ * "el domingo que le toca por ciclo". Un domingo cierra su PROPIA semana.
+ *
+ * OJO con esto, que es la parte facil de invertir: un domingo es a la vez cierre
+ * de su semana y apertura de la siguiente, asi que REALMENTE pertenece a las dos.
+ * Por eso esta funcion NO alcanza para decidir la pertenencia. Lo que decide es
+ * una semana, y `agregarPorSemana` la contrasta con la ventana de 8 dias: si el
+ * dia cae en la ventana, la semana es suya, y si no, no lo es.
+ *
+ *   domingoCierre('2026-09-20') = '2026-09-20'  (cierra la semana 13..20)
+ *   pero '2026-09-20' esta ADEMAS en la ventana 20..27 de la semana que cierra el 27
+ *
+ * Asi es como la semana del 27 consigue sus 8 dias, que es lo que hace cuadrar
+ * con el portal (18,8 h de Wendy y no 4,1 + 14,7).
  *
  * @param {string} fecha fecha ISO
  * @returns {string} fecha ISO del domingo de cierre
@@ -153,6 +165,13 @@ function domingoApertura(semana) {
 
 /**
  * Ventana de dias de calendario de una semana, indexada por su domingo de cierre.
+ *
+ * Son 8 dias: del domingo de APERTURA (S-7) al domingo de CIERRE (S), ambos
+ * incluidos. Como el cierre y la apertura son domingos consecutivos, el domingo S
+ * cae en la ventana de la semana S (como cierre) Y en la de la semana S+7 (como
+ * apertura). Por eso `agregarPorSemana` decide la pertenencia con ESTA ventana y
+ * no solo con `domingoCierre`.
+ *
  * @param {string} semana fecha ISO del domingo de cierre
  * @returns {{ semana: string, desde: string, hasta: string }}
  */
