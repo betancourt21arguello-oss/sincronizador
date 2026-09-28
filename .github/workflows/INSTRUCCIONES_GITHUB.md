@@ -77,26 +77,87 @@ node index.js
 
 ---
 
-## 7. Scraper Daily Podio (`daily_podio.js`)
+## 7. Scraper Daily Podio (`podio_scraper.js`)
 
-Extrae la tabla **"Ranking de su gente"** (persona, horas por día, frente al resto
-y los 14 días del sparkline) y guarda una fila por persona y fecha en la tabla
-`daily_podio` de Supabase.
+Guarda en `daily_podio` una fila por persona y día, taken de la **RPC
+`partner_ranking_de_mi_gente`** — la misma que usa la app del portal. No raspa
+el DOM.
+
+> **Por qué se dejó de raspar el DOM.** El scraper anterior (`daily_podio.js`,
+> que sigue en el repo como referencia) leía el `textContent` del `<b>` del
+> nombre. Ese `<b>` incluye el distintivo de posición
+> `<span class="epx-rank-posm" aria-hidden="true">6.</span>`, que está oculto con
+> `display:none` pero **sí aparece en `textContent`**. Resultado: 81 personas
+> quedaron guardadas dos veces, `"6.Wendy…"` y `"Wendy…"`, en filas distintas
+> (la PK es `fecha, nombre`). Todos los `GROUP BY` contaban el doble y buscar a
+> una persona por su nombre no devolvía la foto completa.
+
+### Cómo cubre el rango
+
+La serie de la RPC siempre son **14 días que terminan en `p_hasta`**, así que para
+cubrir un rango mayor se piden varios tramos avanzando de 13 en 13 (se solapan 1
+día, sin huecos) y se cosen por fecha. Días futuros nunca se escriben: la RPC
+devuelve 0 para días que aún no ocurren y sellarlos sería afirmar "no produjo"
+sobre un día que no pasó.
+
+Al final **verifica**: relee lo escrito y lo contrasta contra la RPC. Si no
+cuadra, el job falla en vez de dejar datos malos en silencio.
 
 ### Antes de activarlo
 
-1. Ejecuta la migración `supabase/migrations/0005_crear_tabla_daily_podio.sql`
-   en el **SQL Editor** de Supabase (igual que las migraciones 0001–0004).
-2. Ejecuta también `supabase/migrations/0006_enriquecer_daily_podio.sql` para
-   agregar las métricas diarias reales y las vistas, y luego
-   `0007_corregir_podio_recalcular.sql` (corrige un error que hacía fallar la
-   función: `round(double precision, int)` no existe en Postgres).
-   **Sin estas migraciones el scraper igual guarda las filas base, pero falla
-   visiblemente al terminar** (no deja pasar datos incompletos en silencio).
-3. Recomendado: `0008_mediana_activa_daily_podio.sql` (ver "mediana activa").
-4. **Requisito en el navegador del scraper:** el portal puede devolver el ranking
-   vacío si el usuario no tiene la vista correcta; si esto ocurre revisa
-   `diag_daily_podio.js` (solo lectura).
+1. `0005_crear_tabla_daily_podio.sql` — la tabla (ya aplicada).
+2. `0006` / `0007` / `0008` — métricas diarias y vistas (ya aplicadas).
+3. **`0009_crear_tabla_podio_semanal.sql`** — crea `podio_semanal` y la función
+   `podio_calcular_semanal()`. **Aplicar en el SQL Editor**: sin esto el paso
+   semanal del workflow no hace nada. Está en `continue-on-error` para no poner
+   el job en rojo, porque lo que hay que vigilar es el scrape, no el agregado.
+4. `0010_reparar_daily_podio.sql` — la parte de datos ya se aplicó con
+   `reparar_podio.js`; queda el `ALTER COLUMN en_espera_qc DROP NOT NULL`.
+
+### Semana: domingo 20:01 → domingo 20:00 VZ
+
+La semana **toca 8 días de calendario**, del domingo de apertura al domingo de
+cierre. No son 7: se comprobó contra los totales que publica el portal.
+
+| ventana | coincide con los totales del portal |
+|---|---|
+| dom 20 → dom 27 (8 días) | **5 / 5** |
+| lun 21 → dom 27 (7 días) | 1 / 5 |
+
+`podio_semanal` guarda por agente y semana: `horas_aprobadas`,
+`horas_en_espera_qc` (sumando la semana **antes** de restar, porque el QC aprueba
+con retraso y la resta día a día daría negativos falsos) y `horas_producidas`.
+
+El cron `0 0 * * *` (00:00 UTC) es el **domingo 20:00 VZ**: cae exacto en el
+cierre de semana.
+
+### Comandos
+
+```bash
+npm run podio                    # scraper (mes en curso)
+npm run podio -- --dias 45       # últimos 45 días, como corre en Actions
+npm run podio:verificar          # contrasta Supabase contra el portal
+npm run podio:verificar:rapido   # solo los 5 casos de referencia, sin red
+npm run podio:semanal            # recalcula los snapshots semanales
+npm run podio:reparar            # sanea nombres duplicados (idempotente)
+npm run test:podio               # 28 pruebas, incluidas las de la ventana semanal
+```
+
+### Verificar que quedó bien
+
+`verificar_podio.js` es la comprobación independiente: compara Supabase contra
+la RPC en vivo, celda por celda.
+
+```
+Diosmary   portal= 25.3  supabase= 25.1  (como portal:  25.3)  OK  (8 dias)
+...
+celdas comparadas: 1184 | iguales: 1184 | diferentes: 0
+```
+
+> El portal **redondea cada día a 1 decimal y luego suma**. Nosotros guardamos 2
+> decimales, que es más preciso, así que la suma propia puede diferir en 0,1-0,2
+> de la publicada. La columna "como portal" hace esa misma cuenta para comparar
+> de la misma forma.
 
 ### ⚠️ Por qué existe la mediana activa (importante)
 
