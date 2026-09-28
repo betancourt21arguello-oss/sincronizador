@@ -31,20 +31,129 @@
 // =============================================================================
 require('dotenv').config();
 const { createClient } = require('@supabase/supabase-js');
-const { ultimasSemanas } = require('./podio_comun');
+const { ultimasSemanas, domingoCierre, rangoSemana } = require('./podio_comun');
 
 const SUPABASE_URL = process.env.SUPABASE_URL || '';
 const SUPABASE_KEY = process.env.SUPABASE_KEY || '';
+const TABLA = 'podio_semanal';
+const LOTE = 500;
+
+const NOTA_LIMITES =
+  'Ventana = 8 dias de calendario, del domingo de apertura (20:01 VZ) al ' +
+  'domingo de cierre (20:00 VZ). Verificado contra los totales del portal.';
+
+const r2 = (x) => Number((Number(x) || 0).toFixed(2));
 
 /**
- * Calcula los snapshots semanales.
+ * Lee daily_podio paginando.
  *
- * El calculo vive en SQL (podio_calcular_semanal) para que se pueda repetir
- * desde cualquier lado —incluido el SQL Editor— sin depender de Node. Aqui solo
- * se le pasa el rango de semanas y se reporta el resultado.
+ * PostgREST corta en 1000 filas por respuesta aunque se pida mas: una sola
+ * consulta devolvia 1000 de 6660 y hacia creer que el equipo era de 23 personas
+ * en vez de 148. El recorrido es explicito por eso.
+ */
+async function leerDiario(supabase, desde, hasta) {
+  const todas = [];
+  for (let off = 0; ; off += 1000) {
+    const { data, error } = await supabase
+      .from('daily_podio')
+      .select('fecha,nombre,horas_del_dia,horas_aprobadas_dia')
+      .gte('fecha', desde || '0000-01-01')
+      .lte('fecha', hasta || '9999-12-31')
+      .range(off, off + 999);
+    if (error) throw new Error(`Error leyendo daily_podio: ${error.message}`);
+    todas.push(...(data || []));
+    if (!data || data.length < 1000) break;
+  }
+  return todas;
+}
+
+/**
+ * Agrega las filas diarias en una fila por semana y persona.
+ *
+ * La ventana son los 8 dias de calendario que van del domingo de apertura al
+ * domingo de CIERRE. Y el pendiente de QC se calcula sobre el TOTAL de la
+ * semana, no dia a dia: el QC aprueba con retraso, hay dias reales donde lo
+ * aprobado supera lo producido, y restar por dia daria negativos que no existen.
+ *
+ * @param {Array} filas filas de daily_podio
+ * @returns {Array} filas listas para podio_semanal
+ */
+function agregarPorSemana(filas) {
+  const porSemana = new Map();
+
+  for (const f of filas) {
+    const semana = domingoCierre(f.fecha);
+    const r = rangoSemana(semana);
+    // Solo entra lo que cae dentro de la ventana de SU semana.
+    if (f.fecha < r.desde || f.fecha > r.hasta) continue;
+
+    const clave = `${semana}|${f.nombre}`;
+    if (!porSemana.has(clave)) {
+      porSemana.set(clave, {
+        semana,
+        desde: r.desde,
+        hasta: r.hasta,
+        nombre: f.nombre,
+        producidas: 0,
+        aprobadas: 0,
+        diasRegistrados: 0,
+        diasProd: 0,
+        diasApr: 0,
+        mejor: 0,
+        mejorFecha: null,
+      });
+    }
+    const a = porSemana.get(clave);
+
+    const producidas = Number(f.horas_del_dia) || 0;
+    // NULL en aprobado significa "el origen no lo trae" (trae_aprobadas=false).
+    // No es 0, asi que no se resta como si fuera cero.
+    const aprobadas =
+      f.horas_aprobadas_dia === null || f.horas_aprobadas_dia === undefined
+        ? null
+        : Number(f.horas_aprobadas_dia) || 0;
+
+    a.producidas += producidas;
+    if (aprobadas !== null) a.aprobadas += aprobadas;
+    a.diasRegistrados += 1;
+    if (producidas > 0) a.diasProd += 1;
+    if (aprobadas !== null && aprobadas > 0) a.diasApr += 1;
+    if (producidas > a.mejor) {
+      a.mejor = producidas;
+      a.mejorFecha = f.fecha;
+    }
+  }
+
+  return [...porSemana.values()].map((a) => ({
+    semana: a.semana,
+    fecha_inicio: a.desde,
+    fecha_fin: a.hasta,
+    nombre: a.nombre,
+    horas_producidas: r2(a.producidas),
+    horas_aprobadas: r2(a.aprobadas),
+    // Se resta SOBRE EL TOTAL y se piso en 0 (ver nota de la cabecera).
+    horas_en_espera_qc: r2(Math.max(0, a.producidas - a.aprobadas)),
+    dias_registrados: a.diasRegistrados,
+    dias_con_produccion: a.diasProd,
+    dias_con_aprobacion: a.diasApr,
+    mejor_dia: r2(a.mejor),
+    mejor_fecha: a.mejorFecha,
+    nota_limites: NOTA_LIMITES,
+  }));
+}
+
+
+/**
+ * Calcula y guarda los snapshots semanales.
+ *
+ * El agregado se calcula en Node y no en SQL, a proposito: asi se puede probar
+ * y verificar contra los totales del portal sin depender del SQL Editor. La
+ * funcion podio_calcular_semanal() sigue existiendo para quien prefiera correrla
+ * ahi, pero el camino de Node es el que usa el job horario.
+ *
+ * Es idempotente: siempre recalcula desde daily_podio y pisa el snapshot.
  *
  * @param {number} [cuantasSemanas] cuantas semanas atras recalcular (0 = todas)
- * @returns {Promise<{ok: boolean, semanas: Array}>}
  */
 async function calcularSemanal(cuantasSemanas = 0) {
   if (!SUPABASE_URL || !SUPABASE_KEY) {
@@ -52,20 +161,49 @@ async function calcularSemanal(cuantasSemanas = 0) {
   }
   const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
 
-  // Sin argumento se recalcula TODO el historico: la funcion ya se encarga de
-  // tomar las semanas que existan en daily_podio.
-  const semanas = cuantasSemanas > 0
-    ? ultimasSemanas(cuantasSemanas).map((s) => s.semana)
-    : null;
+  const diario = await leerDiario(supabase);
+  if (diario.length === 0) throw new Error('daily_podio no tiene filas.');
 
-  const { data, error } = await supabase.rpc('podio_calcular_semanal', { p_semanas: semanas });
-  if (error) {
-    throw new Error(
-      `No se pudo ejecutar podio_calcular_semanal: ${error.message}. ` +
-        'Aplica primero la migracion 0009_crear_tabla_podio_semanal.sql.'
-    );
+  let agregados = agregarPorSemana(diario);
+
+  // Con --semanas N se acota a las N ultimas. Sin argumento, todas.
+  if (cuantasSemanas > 0) {
+    const pedidas = new Set(ultimasSemanas(cuantasSemanas).map((s) => s.semana));
+    agregados = agregados.filter((a) => pedidas.has(a.semana));
+    if (agregados.length === 0) throw new Error('Ninguna de las semanas pedidas tiene datos.');
   }
-  return { ok: true, semanas: data || [] };
+
+  let escritas = 0;
+  for (let i = 0; i < agregados.length; i += LOTE) {
+    const lote = agregados.slice(i, i + LOTE);
+    const { error } = await supabase.from(TABLA).upsert(lote, { onConflict: 'semana,nombre' });
+    if (error) throw new Error(`Error guardando en ${TABLA}: ${error.message}`);
+    escritas += lote.length;
+  }
+
+  // Resumen por semana para el reporte.
+  const porSemana = new Map();
+  for (const a of agregados) {
+    if (!porSemana.has(a.semana)) {
+      porSemana.set(a.semana, {
+        semana: a.semana,
+        desde: a.fecha_inicio,
+        hasta: a.fecha_fin,
+        agentes: 0,
+        producidas: 0,
+        aprobadas: 0,
+        pendientes: 0,
+      });
+    }
+    const s = porSemana.get(a.semana);
+    s.agentes++;
+    s.producidas += a.horas_producidas;
+    s.aprobadas += a.horas_aprobadas;
+    s.pendientes += a.horas_en_espera_qc;
+  }
+  const resumen = [...porSemana.values()].sort((a, b) => a.semana.localeCompare(b.semana));
+
+  return { ok: true, escritas, semanas: resumen };
 }
 
 // --- Lectura -----------------------------------------------------------------
@@ -154,11 +292,12 @@ if (require.main === module) {
           : '> Calculando todas las semanas con datos...'
       );
       const r = await calcularSemanal(cuantas);
-      console.log(`Semanas procesadas: ${r.semanas.length}`);
+      console.log(`Semanas procesadas: ${r.semanas.length} | filas escritas: ${r.escritas}`);
       for (const s of r.semanas) {
         console.log(
-          `  ${s.semana_procesada}: ${s.agentes} agentes | ` +
-            `aprobadas ${n1(s.horas_aprobadas)} | en espera QC ${n1(s.horas_en_espera_qc)}`
+          `  ${s.semana} (${s.desde} -> ${s.hasta}): ${s.agentes} agentes | ` +
+            `producidas ${n1(s.producidas)} | aprobadas ${n1(s.aprobadas)} | ` +
+            `en espera QC ${n1(s.pendientes)}`
         );
       }
     }
@@ -172,4 +311,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { calcularSemanal, leerResumen, leerAgentes };
+module.exports = { calcularSemanal, leerResumen, leerAgentes, agregarPorSemana, leerDiario };
