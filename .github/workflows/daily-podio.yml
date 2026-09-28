@@ -37,4 +37,33 @@ jobs:
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
           EMPOWER_EMAIL: ${{ secrets.EMPOWER_EMAIL }}
           EMPOWER_PASS: ${{ secrets.EMPOWER_PASS }}
-        run: node daily_podio.js
+        # podio_scraper.js reemplaza a daily_podio_rpc.js y a daily_podio.js.
+        #
+        # Lo que hace bien, y los dos anteriores no:
+        #   - Normaliza el nombre en la FRONTERA, asi que nadie queda partido en
+        #     dos filas por el distintivo de posicion ("6.Wendy…" vs "Wendy…").
+        #     Eso duplico a 81 personas y rompia todos los GROUP BY.
+        #   - Cubre el rango con varios tramos de 14 dias que se solapan 1 dia, y
+        #     cose las series por fecha. El sparkline del DOM solo tiene 14 dias
+        #     fijos, asi que nunca daba el mes completo.
+        #   - NUNCA escribe un dia futuro: la RPC devuelve 0 para dias que aun no
+        #     ocurren y sellarlos seria afirmar "no produjo" sobre un dia que no paso.
+        #   - Verifica al final: relee lo escrito y lo contrasta contra la RPC.
+        #     Si no cuadra, el job falla en vez de dejar datos malos en silencio.
+        #
+        # --dias 45 da margen para que el QC de dias viejos se asiente: la
+        # corrida horaria reescribe la ventana y por eso corrige valores.
+        run: node podio_scraper.js --dias 45
+
+      - name: Calcular snapshots semanales
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+        # Recalcula las ultimas 6 semanas (domingo 20:01 -> domingo 20:00 VZ).
+        # Es idempotente: siempre recalcula desde daily_podio y pisa el snapshot.
+        # Falla ruidosamente si la migracion 0009 todavia no esta aplicada.
+        run: node podio_semanal.js --semanas 6
+
+      - name: Resumir resultado
+        if: always()
+        run: echo "daily-podio finalizado a las $(date -u +%H:%M:%S) UTC"

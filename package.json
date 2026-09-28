@@ -10,8 +10,14 @@
     "examenes": "node examen_auto.js",
     "test": "node dedupe.test.js",
     "test:asignar": "node asignar_supervisores.test.js",
-    "daily:podio": "node daily_podio.js",
-    "test:daily": "node daily_podio.test.js && node daily_podio_upsert.test.js"
+    "test:daily": "node daily_podio.test.js && node daily_podio_upsert.test.js",
+    "podio": "node podio_scraper.js",
+    "podio:semanal": "node podio_semanal.js",
+    "podio:reparar": "node reparar_podio.js",
+    "podio:verificar": "node verificar_podio.js",
+    "podio:verificar:rapido": "node verificar_podio.js --rapido",
+    "migraciones": "node aplicar_migraciones.js",
+    "test:podio": "node podio.test.js"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.45.0",
