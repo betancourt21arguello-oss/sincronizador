@@ -11,3 +11,5 @@ npm-debug.log*
 # Sistema
 .DS_Store
 Thumbs.db
+# Salidas de comandos redirected (PowerShell usa _*.out)
+_*.out
