@@ -20,6 +20,7 @@
     "test:podio": "node podio.test.js",
     "test:podio:semanal": "node podio_semanal.test.js",
     "podio:semanal:ref": "node ref_semanal.js",
+    "docs": "node generar_docs.js",
     "test:podio:todo": "node podio.test.js && node podio_semanal.test.js && node ref_semanal.js"
   },
   "dependencies": {
