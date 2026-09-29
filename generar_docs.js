@@ -43,12 +43,13 @@ const TABLAS = [
   {
     nombre: 'equipo_empowerlink',
     tipo: 'TABLA',
-    rol: 'MAESTRO DE PERSONAS. La escribe snapshot.js, NO el scraper del podio.',
+    rol: 'MAESTRO DE PERSONAS. La escribe index.js y la completa snapshot.js.',
     para_que:
-      'Una fila por miembro: supervisor asignado, horas aprobadas/no aprobadas y ' +
-      'el texto de lo que le falta. Es de otro flujo (asignacion de supervisores).',
-    escribe: 'snapshot.js',
-    lee: 'asignar_supervisores.js, index.js',
+      'Una fila por miembro: supervisor asignado, horas aprobadas/no aprobadas, el ' +
+      'texto de lo que le falta y (desde la migracion 0011) el correo institucional, ' +
+      'el id real del participante y el estado de buzon/head mount.',
+    escribe: 'index.js (scrap hourly), snapshot.js',
+    lee: 'asignar_supervisores.js, snapshot.js',
   },
   {
     nombre: 'equipo_snapshot',

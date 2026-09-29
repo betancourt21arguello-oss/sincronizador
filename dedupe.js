@@ -20,6 +20,18 @@
 // Columnas de equipo_empowerlink que sincroniza el scraper
 const CAMPOS = ['fuente', 'horas_aprobadas', 'en_espera_qc', 'no_aprobadas', 'supervisor', 'flag'];
 
+// Columnas que llegan de la RPC partner_buzones_de_mi_gente (ver buzones.js).
+// Son texto: se limpian igual que las anteriores.
+const CAMPOS_BUZON = ['correo_institucional', 'participante_id', 'head_mount', 'que_falta'];
+
+// Columnas booleanas de esa misma RPC. Van aparte porque NO se limpian como
+// texto: un `false` es un dato válido ("el portal dice que NO tiene buzón") y
+// no debe convertirse en la cadena "false" ni tratarse como campo vacío.
+const CAMPOS_BOOL = ['buzon_creado', 'clave_lista'];
+
+// Todos los campos que se escriben en la tabla, en orden estable.
+const CAMPOS_TODOS = [...CAMPOS, ...CAMPOS_BUZON, ...CAMPOS_BOOL];
+
 // Pendientes que muestra el dashboard en la columna "Qué le falta"
 // (un <span class="epx-falta"> por cada uno; "al día" = nada pendiente)
 const FALTANTES_CONOCIDOS = ['capacitación', 'examen', 'firma', 'datos bancarios'];
@@ -164,6 +176,75 @@ function prepararSupervisores(asignaciones = []) {
   return { porNombre, duplicados, sinNombre };
 }
 
+// ---------------------------------------------------------------------------
+// Datos de la RPC de buzones: un registro por persona, el más completo
+// ---------------------------------------------------------------------------
+
+/**
+ * Puntúa qué tan completa es una fila de `partner_buzones_de_mi_gente`.
+ * El nombre se repite entre cuentas distintas del portal; gana la cuenta real,
+ * que es la que ya tiene buzón, no la que quedó a medio crear.
+ *
+ *   · tiene correo institucional ....... +4  (la señal más fuerte)
+ *   · buzón creado ..................... +2
+ *   · clave lista ...................... +1
+ *
+ * @param {object} fila { correo_institucional, buzon_creado, clave_lista }
+ */
+function puntuarBuzon(fila = {}) {
+  return (
+    (limpiar(fila?.correo_institucional) ? 4 : 0) +
+    (fila?.buzon_creado === true ? 2 : 0) +
+    (fila?.clave_lista === true ? 1 : 0)
+  );
+}
+
+/**
+ * Agrupa las filas de la RPC por nombre y devuelve un mapa con la mejor de cada
+ * una, para poder cruzarla con la tabla "Su equipo" del DOM.
+ *
+ * @param {Array<object>} filas  filas ya normalizadas por buzones.js
+ * @returns {{ porNombre: Map<string,object>, duplicados: Array<object>, sinNombre: number }}
+ */
+function prepararBuzones(filas = []) {
+  const grupos = new Map();   // clave -> filas
+  let sinNombre = 0;
+
+  for (const fila of filas || []) {
+    const nombre = limpiar(fila?.nombre);
+    if (!nombre) {
+      sinNombre++;
+      continue;
+    }
+    const clave = claveDe(nombre);
+    if (!grupos.has(clave)) grupos.set(clave, []);
+    grupos.get(clave).push(fila);
+  }
+
+  const porNombre = new Map();
+  const duplicados = [];
+
+  for (const [clave, delGrupo] of grupos) {
+    // La de mayor puntaje; en empate exacto gana la primera (determinista).
+    let mejor = delGrupo[0];
+    for (const fila of delGrupo) {
+      if (puntuarBuzon(fila) > puntuarBuzon(mejor)) mejor = fila;
+    }
+    porNombre.set(clave, mejor);
+
+    if (delGrupo.length > 1) {
+      duplicados.push({
+        nombre: limpiar(mejor.nombre),
+        veces: delGrupo.length,
+        elegido: mejor.participante_id,
+        correo: limpiar(mejor.correo_institucional)
+      });
+    }
+  }
+
+  return { porNombre, duplicados, sinNombre };
+}
+
 /**
  * Normaliza los registros y fusiona los que repiten nombre.
  *
@@ -196,6 +277,12 @@ function prepararRegistros(registros = []) {
     for (const campo of CAMPOS) {
       registro[campo] = limpiar(original?.[campo]);
     }
+    for (const campo of CAMPOS_BUZON) {
+      registro[campo] = limpiar(original?.[campo]);
+    }
+    for (const campo of CAMPOS_BOOL) {
+      registro[campo] = original?.[campo] === true;
+    }
 
     const clave = claveDe(nombre);
     const previo = unicos.get(clave);
@@ -208,6 +295,18 @@ function prepararRegistros(registros = []) {
     // Nombre repetido: se fusiona y se registra para poder avisarlo en el log
     const duplicado = repetidos.get(clave) || { nombre: previo.nombre, veces: 0, diferencias: [] };
     duplicado.veces += 1;
+
+    // Los datos de la RPC (correo, participante_id, head_mount, que_falta) y los
+    // booleanos: el nombre se repite entre CUENTAS DISTINTAS (mismo nombre, dos
+    // participantes). El mejor dato es el de la fila más completa — la que tiene
+    // correo y buzón — y un `true` siempre le gana a un `false` (si una de las dos
+    // cuentas dice que ya tiene buzón, para esa persona es cierto).
+    for (const campo of [...CAMPOS_BUZON, ...CAMPOS_BOOL]) {
+      if (previo[campo] === registro[campo]) continue;
+      duplicado.diferencias.push(`${campo}: "${previo[campo]}" vs "${registro[campo]}"`);
+      if (!previo[campo] && registro[campo]) previo[campo] = registro[campo];
+    }
+
     for (const campo of CAMPOS) {
       if (previo[campo] === registro[campo]) continue;
       duplicado.diferencias.push(`${campo}: "${previo[campo]}" vs "${registro[campo]}"`);
@@ -362,6 +461,9 @@ function calcularAusentes(existentes = [], actuales = [], opciones = {}) {
 
 module.exports = {
   CAMPOS,
+  CAMPOS_BUZON,
+  CAMPOS_BOOL,
+  CAMPOS_TODOS,
   FALTANTES_CONOCIDOS,
   SIN_SUPERVISOR,
   limpiar,
@@ -371,6 +473,7 @@ module.exports = {
   puntuarAsignacion,
   elegirAsignacion,
   prepararSupervisores,
+  prepararBuzones,
   prepararRegistros,
   calcularFlag,
   separarFaltantes,

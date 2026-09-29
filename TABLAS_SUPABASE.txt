@@ -3,7 +3,7 @@ TABLAS DE SUPABASE DEL SCRAPER DEL PODIO
 ==============================================================================
 
 Que es cada tabla, para que sirve y que estructura tiene.
-Generado el 2026-09-28 leyendo el esquema real
+Generado el 2026-09-29 leyendo el esquema real
 del proyecto (endpoint OpenAPI de PostgREST), no a mano.
 
 ------------------------------------------------------------------------------
@@ -23,7 +23,7 @@ RESUMEN RAPIDO
   clave primaria. Las descripciones en blanco son columnas sin comentario.
 
 ==============================================================================
-TABLA  daily_podio    [6705 filas]
+TABLA  daily_podio    [7083 filas]
 ==============================================================================
 
   PARA QUE SIRVE
@@ -67,7 +67,7 @@ TABLA  daily_podio    [6705 filas]
     fuente_verif                 timestamp with time zone  Cuándo se escribio desde la RPC del portal. NULL = solo scraper viejo.
 
 ==============================================================================
-TABLA  podio_semanal    [1192 filas]
+TABLA  podio_semanal    [1222 filas]
 ==============================================================================
 
   PARA QUE SIRVE
@@ -94,19 +94,22 @@ TABLA  podio_semanal    [1192 filas]
     mejor_fecha          date                      Que dia fue ese.
     calculado_at         timestamp with time zone  Cuándo se calculo este snapshot.
     nota_limites         text                      Criterio de limites usado, para auditar una fila vieja.
+    dias_con_dato_qc     integer                   Dias de la ventana con aprobado conocido. Si es menor que dias_registrados, el pendiente cubre solo esos dias.
+    cobertura_qc         numeric                   dias_con_dato_qc / dias_registrados. 1 = la semana entera es comparable; 0 = el origen no trajo QC de esa persona.
 
 ==============================================================================
-TABLA  equipo_empowerlink    [147 filas]
+TABLA  equipo_empowerlink    [154 filas]
 ==============================================================================
 
   PARA QUE SIRVE
-    Una fila por miembro: supervisor asignado, horas aprobadas/no aprobadas
-    y el texto de lo que le falta. Es de otro flujo (asignacion de
-    supervisores).
+    Una fila por miembro: supervisor asignado, horas aprobadas/no aprobadas,
+    el texto de lo que le falta y (desde la migracion 0011) el correo
+    institucional, el id real del participante y el estado de buzon/head
+    mount.
 
-  ROL EN EL FLUJO   MAESTRO DE PERSONAS. La escribe snapshot.js, NO el scraper del podio.
-  LA ESCRIBE        snapshot.js
-  LA LEEN           asignar_supervisores.js, index.js
+  ROL EN EL FLUJO   MAESTRO DE PERSONAS. La escribe index.js y la completa snapshot.js.
+  LA ESCRIBE        index.js (scrap hourly), snapshot.js
+  LA LEEN           asignar_supervisores.js, snapshot.js
 
   ESTRUCTURA
     nombre            text                      Nombre del miembro del equipo (clave primaria). (PK)
@@ -129,7 +132,7 @@ TABLA  equipo_empowerlink    [147 filas]
     en_espera_qc      text                      
 
 ==============================================================================
-TABLA  equipo_snapshot    [1844 filas]
+TABLA  equipo_snapshot    [2005 filas]
 ==============================================================================
 
   PARA QUE SIRVE
@@ -188,10 +191,12 @@ VISTA  podio_semanal_resumen    [8 filas]
     horas_producidas       numeric  
     horas_aprobadas        numeric  
     horas_en_espera_qc     numeric  
+    agentes_con_dato_qc    bigint   
+    agentes_sin_dato_qc    bigint   
     agentes_con_pendiente  bigint   
 
 ==============================================================================
-VISTA  podio_hoy    [149 filas]
+VISTA  podio_hoy    [154 filas]
 ==============================================================================
 
   PARA QUE SIRVE
@@ -218,7 +223,7 @@ VISTA  podio_hoy    [149 filas]
     es_provisional               boolean  
 
 ==============================================================================
-VISTA  podio_resumen_personas    [149 filas]
+VISTA  podio_resumen_personas    [154 filas]
 ==============================================================================
 
   PARA QUE SIRVE
@@ -242,7 +247,7 @@ VISTA  podio_resumen_personas    [149 filas]
     pct_dias_activos     numeric  
 
 ==============================================================================
-VISTA  podio_evolucion_diaria    [45 filas]
+VISTA  podio_evolucion_diaria    [46 filas]
 ==============================================================================
 
   PARA QUE SIRVE
@@ -264,7 +269,7 @@ VISTA  podio_evolucion_diaria    [45 filas]
     personas_en_cero         bigint   
 
 ==============================================================================
-VISTA  v_daily_podio    [6705 filas]
+VISTA  v_daily_podio    [7083 filas]
 ==============================================================================
 
   PARA QUE SIRVE

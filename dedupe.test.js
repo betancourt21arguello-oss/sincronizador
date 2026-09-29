@@ -3,6 +3,9 @@
 const assert = require('node:assert/strict');
 const {
   CAMPOS,
+  CAMPOS_BUZON,
+  CAMPOS_BOOL,
+  CAMPOS_TODOS,
   limpiar,
   claveDe,
   esSinSupervisor,
@@ -10,6 +13,7 @@ const {
   puntuarAsignacion,
   elegirAsignacion,
   prepararSupervisores,
+  prepararBuzones,
   prepararRegistros,
   calcularFlag,
   calcularAusentes
@@ -43,7 +47,15 @@ prueba('un lote sin repetidos queda intacto', () => {
   assert.equal(registros.length, 2);
   assert.deepEqual(duplicados, []);
   assert.equal(sinNombre, 0);
-  assert.deepEqual(registros[0], entrada[0]);
+  // Se compara solo lo que venía: los campos nuevos se rellenan vacíos/false.
+  const { nombre, ...resto } = registros[0];
+  assert.equal(nombre, entrada[0].nombre);
+  for (const campo of Object.keys(entrada[0])) {
+    if (campo === 'nombre') continue;
+    assert.equal(resto[campo], entrada[0][campo], `cambió ${campo}`);
+  }
+  assert.equal(resto.correo_institucional, '');
+  assert.equal(resto.buzon_creado, false);
 });
 
 prueba('fusiona nombres repetidos en un solo registro', () => {
@@ -91,7 +103,14 @@ prueba('completa campos vacíos sin pisar valores presentes', () => {
     en_espera_qc: '2',              // ya tenía valor -> no se pisa
     no_aprobadas: '',
     supervisor: 'Carian Silvera',   // estaba vacío -> se completa
-    flag: 'datos bancarios'         // estaba vacío -> se completa
+    flag: 'datos bancarios',        // estaba vacío -> se completa
+    // Campos de la RPC de buzones: ninguna de las dos filas los traía
+    correo_institucional: '',
+    participante_id: '',
+    head_mount: '',
+    que_falta: '',
+    buzon_creado: false,
+    clave_lista: false
   });
 });
 
@@ -121,7 +140,7 @@ prueba('las filas solo llevan las columnas de la tabla', () => {
   const { registros } = prepararRegistros([
     { nombre: 'Albany Acosta', fuente: 'Daniela', extra: 'ignorado', horas_aprobadas: 2 }
   ]);
-  assert.deepEqual(Object.keys(registros[0]).sort(), ['nombre', ...CAMPOS].sort());
+  assert.deepEqual(Object.keys(registros[0]).sort(), ['nombre', ...CAMPOS_TODOS].sort());
   assert.equal(registros[0].extra, undefined);
   assert.equal(registros[0].horas_aprobadas, '2'); // números -> texto
 });
@@ -347,6 +366,137 @@ prueba('flujo completo: el registro de Kevin conserva supervisor y pendientes', 
   ]);
   assert.equal(registros[0].supervisor, 'Francisco Campos');
   assert.equal(registros[0].flag, 'capacitación, examen, firma');
+});
+
+// =============================================================================
+// Datos de la RPC de buzones: correo institucional, id real y onboarding
+// =============================================================================
+// La RPC `partner_buzones_de_mi_gente` trae datos que el DOM no muestra:
+//   correo_institucional, participante_id, head_mount, que_falta,
+//   buzon_creado y clave_lista.
+// A diferencia del resto, trae el ID REAL (uuid) del participante: con él,
+// dos cuentas del mismo nombre dejan de confundirse.
+
+const FILA_CON_BUZON = {
+  nombre: 'Albany Acosta',
+  participante_id: '0ed3d9fd-17ee-41d3-8596-cbc5333839ae',
+  correo_institucional: 'albany.acosta@empowerlinkbpo.net',
+  head_mount: 'entregado',
+  que_falta: 'listo',
+  buzon_creado: true,
+  clave_lista: true
+};
+const FILA_SIN_BUZON = {
+  nombre: 'Ana Izquierdo',
+  participante_id: 'ae0361bf-4ffa-4770-8fd9-142c5fe1b701',
+  correo_institucional: '',
+  head_mount: 'por_enviar',
+  que_falta: 'su correo corporativo se esta creando',
+  buzon_creado: false,
+  clave_lista: false
+};
+
+prueba('prepararBuzones: guarda el correo institucional por persona', () => {
+  const { porNombre, sinNombre } = prepararBuzones([FILA_CON_BUZON]);
+  const fila = porNombre.get(claveDe('Albany Acosta'));
+  assert.equal(fila.correo_institucional, 'albany.acosta@empowerlinkbpo.net');
+  assert.equal(fila.participante_id, '0ed3d9fd-17ee-41d3-8596-cbc5333839ae');
+  assert.equal(sinNombre, 0);
+});
+
+prueba('prepararBuzones: una persona sin buzón conserva su estado real', () => {
+  const { porNombre } = prepararBuzones([FILA_SIN_BUZON]);
+  const fila = porNombre.get(claveDe('Ana Izquierdo'));
+  assert.equal(fila.correo_institucional, '');
+  assert.equal(fila.buzon_creado, false);
+  assert.equal(fila.clave_lista, false);
+});
+
+prueba('prepararBuzones: duplicados por nombre y cuenta incompleta', () => {
+  // Mismo nombre, dos cuentas: la real tiene buzón, la otra quedó a medio crear.
+  const { porNombre, duplicados } = prepararBuzones([
+    { ...FILA_SIN_BUZON, nombre: 'Albany Acosta' },   // cuenta a medio crear, sin buzón
+    { ...FILA_CON_BUZON }                            // cuenta real, con buzón
+  ]);
+  assert.equal(porNombre.get(claveDe('Albany Acosta')).correo_institucional, 'albany.acosta@empowerlinkbpo.net');
+  assert.equal(duplicados.length, 1);
+  assert.equal(duplicados[0].correo, 'albany.acosta@empowerlinkbpo.net');
+});
+
+prueba('prepararRegistros: los 6 campos de la RPC llegan al payload', () => {
+  const { registros } = prepararRegistros([{ nombre: 'Albany Acosta', ...FILA_CON_BUZON }]);
+  const r = registros[0];
+  assert.equal(r.correo_institucional, 'albany.acosta@empowerlinkbpo.net');
+  assert.equal(r.participante_id, '0ed3d9fd-17ee-41d3-8596-cbc5333839ae');
+  assert.equal(r.head_mount, 'entregado');
+  assert.equal(r.que_falta, 'listo');
+  assert.equal(r.buzon_creado, true);
+  assert.equal(r.clave_lista, true);
+});
+
+prueba('prepararRegistros: los booleanos son booleanos, no texto "false"', () => {
+  const { registros } = prepararRegistros([{ nombre: 'Ana Izquierdo', ...FILA_SIN_BUZON }]);
+  const r = registros[0];
+  assert.equal(r.buzon_creado, false);
+  assert.equal(r.clave_lista, false);
+  assert.notEqual(r.buzon_creado, 'false'); // no debe ser la cadena
+});
+
+prueba('prepararRegistros: el correo de la cuenta buena gana al vacío', () => {
+  // Nombre repetido: la cuenta a medio crear llega sin correo, la real con él.
+  // El primero no vacío debe ser el bueno.
+  const { registros } = prepararRegistros([
+    { nombre: 'Ana Izquierdo', ...FILA_SIN_BUZON },
+    { nombre: 'Ana Izquierdo', correo_institucional: 'ana.izquierdo@empowerlinkbpo.net', participante_id: 'x', buzon_creado: true, clave_lista: true }
+  ]);
+  assert.equal(registros.length, 1);
+  assert.equal(registros[0].correo_institucional, 'ana.izquierdo@empowerlinkbpo.net');
+  assert.equal(registros[0].buzon_creado, true);
+});
+
+prueba('prepararRegistros: un id/correo bueno no se pisa con uno vacío', () => {
+  const { registros } = prepararRegistros([
+    { nombre: 'Ana Izquierdo', correo_institucional: 'ana@empowerlinkbpo.net', participante_id: 'abc' },
+    { nombre: 'Ana Izquierdo', correo_institucional: '', participante_id: '' }
+  ]);
+  assert.equal(registros[0].correo_institucional, 'ana@empowerlinkbpo.net');
+  assert.equal(registros[0].participante_id, 'abc');
+});
+
+prueba('flujo completo: DOM + RPC se cruzan y el id real gana', () => {
+  // Reproduce index.js: equipo del DOM cruzado con las filas de la RPC.
+  const rpcFilas = [FILA_CON_BUZON, FILA_SIN_BUZON];
+  const { porNombre } = prepararBuzones(rpcFilas);
+
+  const equipoDom = [
+    { nombre: 'Albany Acosta', fuente: 'Daniela', horas_aprobadas: '2' },
+    { nombre: 'Ana Izquierdo', fuente: 'Francisco', horas_aprobadas: '0' }
+  ];
+
+  const registros = equipoDom.map((m) => {
+    const b = porNombre.get(limpiar(m.nombre).toLocaleLowerCase()) || {};
+    return {
+      nombre: m.nombre,
+      fuente: m.fuente,
+      horas_aprobadas: m.horas_aprobadas,
+      supervisor: 'Sin supervisor',
+      flag: '',
+      correo_institucional: b.correo_institucional || '',
+      participante_id: b.participante_id || '',
+      head_mount: b.head_mount || '',
+      que_falta: b.que_falta || '',
+      buzon_creado: b.buzon_creado === true,
+      clave_lista: b.clave_lista === true
+    };
+  });
+
+  const { registros: filas } = prepararRegistros(registros);
+  const albany = filas.find((f) => f.nombre === 'Albany Acosta');
+  const ana = filas.find((f) => f.nombre === 'Ana Izquierdo');
+  assert.equal(albany.correo_institucional, 'albany.acosta@empowerlinkbpo.net');
+  assert.equal(albany.clave_lista, true);
+  assert.equal(ana.correo_institucional, '');
+  assert.equal(ana.buzon_creado, false);
 });
 
 console.log(`\n${pasadas} prueba(s) correcta(s)${process.exitCode ? ' — hay fallos ❌' : ' ✅'}`);

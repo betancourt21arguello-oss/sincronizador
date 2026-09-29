@@ -9,8 +9,9 @@
 require('dotenv').config();
 const { createClient } = require('@supabase/supabase-js');
 const { chromium } = require('playwright');
-const { limpiar, prepararRegistros, prepararSupervisores, calcularFlag, calcularAusentes } = require('./dedupe');
+const { limpiar, prepararRegistros, prepararSupervisores, prepararBuzones, calcularFlag, calcularAusentes } = require('./dedupe');
 const { tomarSnapshot } = require('./snapshot');
+const { leerBuzones } = require('./buzones');
 
 const SUPABASE_URL = process.env.SUPABASE_URL || '';
 const SUPABASE_KEY = process.env.SUPABASE_KEY || '';
@@ -401,9 +402,35 @@ async function scrape() {
       });
     }
 
+    // ---- Datos de la RPC de buzones: correo y estado de onboarding ----
+    // El DOM NO trae el correo corporativo (la columna "Celular" es solo un chip
+    // de estado). Ese dato vive en `partner_buzones_de_mi_gente`, la RPC que el
+    // propio panel ya usa. Se pide desde la misma página con la sesión abierta.
+    // Si falla, el scraper sigue igual que antes: son campos que se pueden
+    // rellenar en la próxima corrida.
+    let buzonesPorNombre = new Map();
+    try {
+      const filasBuzon = await leerBuzones(page);
+      const prep = prepararBuzones(filasBuzon);
+      buzonesPorNombre = prep.porNombre;
+
+      console.log(`📬 Buzones: ${filasBuzon.length} persona(s) leída(s) de la RPC.`);
+      if (prep.duplicados.length > 0) {
+        console.warn(`⚠️ ${prep.duplicados.length} nombre(s) con varias cuentas en la RPC:`);
+        prep.duplicados.forEach((d) => {
+          console.warn(`   · ${d.nombre} (${d.veces} cuentas) → id ${d.elegido || 's/id'}${d.correo ? ` · ${d.correo}` : ''}`);
+        });
+      }
+    } catch (e) {
+      console.warn(`⚠️ No se pudieron leer los datos de buzón: ${e.message}`);
+      console.warn('   El correo institucional quedará vacío hasta la próxima corrida.');
+    }
+
     const registros = datos.equipo.map((m) => {
       const nombre = limpiar(m.nombre);
       const supervisor = supervisorPorNombre.get(nombre.toLocaleLowerCase()) || 'Sin supervisor';
+      const buzon = buzonesPorNombre.get(nombre.toLocaleLowerCase()) || {};
+
       return {
         nombre,
         fuente: limpiar(m.fuente),
@@ -411,7 +438,14 @@ async function scrape() {
         en_espera_qc: limpiar(m.en_espera_qc),
         no_aprobadas: limpiar(m.no_aprobadas),
         supervisor,
-        flag: calcularFlag(m)
+        flag: calcularFlag(m),
+        // De la RPC de buzones (pueden venir vacíos si la RPC falló)
+        correo_institucional: buzon.correo_institucional || '',
+        participante_id: buzon.participante_id || '',
+        head_mount: buzon.head_mount || '',
+        que_falta: buzon.que_falta || '',
+        buzon_creado: buzon.buzon_creado === true,
+        clave_lista: buzon.clave_lista === true
       };
     });
 
