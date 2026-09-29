@@ -26,6 +26,8 @@ const ID = {
   mariangel: 'cedd410e-e57c-45e5-8544-4e5c128c1c07',
   waleska: '07c9bbdc-97ea-4db5-b263-551c5897dffa',
   kevin: 'e97128a3-a74c-4772-8d0f-1d4c98c90ff1',
+  // Segunda cuenta de Kevin en el portal: existe pero no terminó sus pasos.
+  kevinDuplicado: 'a1b2c3d4-0000-4000-8000-00000000kevin',
   alejandra: '7d1a3095-ebfc-4929-bd06-cf7ffb730ce9',
   asesor001: '453de1c7-3680-4632-a2ff-a583bc9950c8',
   roger: '77e8c47b-695f-4a95-88b1-c1d103c4f7b2'
@@ -135,6 +137,18 @@ async function main() {
 
   prueba('NO toca a Kevin (descalificado QUE YA TENÍA supervisor: no se le quita)', () => {
     assert.deepEqual(cambiosDe(ID.kevin), []);
+  });
+
+  prueba('NO toca el duplicado de Kevin (cuenta a medio crear, sin pasos)', () => {
+    // Regresión del bug: el portal lista dos filas de Kevin.  El plan debe
+    // quedarse con la que tiene supervisor, no con la que dice "Aún no ha
+    // terminado sus pasos", y jamás escribirle un supervisor nuevo.
+    assert.deepEqual(cambiosDe(ID.kevinDuplicado), []);
+  });
+
+  prueba('el duplicado de Kevin no genera ningún cambio con su nombre', () => {
+    const porNombre = cambios.filter((c) => c.personaId === ID.kevinDuplicado);
+    assert.equal(porNombre.length, 0, 'la cuenta a medio crear nunca debe escribirse');
   });
 
   prueba('NO toca a Alejandra (ya tenía supervisor asignado)', () => {

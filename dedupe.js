@@ -24,6 +24,15 @@ const CAMPOS = ['fuente', 'horas_aprobadas', 'en_espera_qc', 'no_aprobadas', 'su
 // (un <span class="epx-falta"> por cada uno; "al día" = nada pendiente)
 const FALTANTES_CONOCIDOS = ['capacitación', 'examen', 'firma', 'datos bancarios'];
 
+// El dashboard NO deja el dropdown vacío: escribe este texto en la primera
+// opción.  Se trata como "sin dato", nunca como un supervisor asignado.
+const SIN_SUPERVISOR = 'sin supervisor';
+
+// Texto de la columna "Head mount" de una cuenta que existe en el portal pero
+// todavía no completó su registro.  Es la señal de que esa fila es una cuenta
+// a medio crear, no la cuenta real del asesor.
+const PASOS_PENDIENTES = /a[uú]n\s+no\s+ha\s+terminado\s+sus\s+pasos/i;
+
 // Límites de seguridad de la limpieza de filas ausentes
 const MIN_FILAS_PARA_PURGAR = 10; // menos filas que esto = scrape sospechoso
 const RATIO_MINIMO_PURGA = 0.5;   // si desapareció más de la mitad, se aborta
@@ -36,6 +45,123 @@ function limpiar(texto = '') {
 // Clave de comparación: sin espacios sobrantes y en minúsculas
 function claveDe(nombre = '') {
   return limpiar(nombre).toLocaleLowerCase();
+}
+
+// ---------------------------------------------------------------------------
+// "¿Esta fila tiene supervisor de verdad?"
+// ---------------------------------------------------------------------------
+
+/**
+ * Un supervisor vale solo si NO es el texto "Sin supervisor" del dashboard.
+ * Antes, ese texto se guardaba como si fuera un valor real: al fusionar
+ * nombres repetidos, la fila "Sin supervisor" bloqueaba a la que sí traía
+ * el nombre del supervisor.
+ */
+function esSinSupervisor(texto = '') {
+  const t = limpiar(texto).toLocaleLowerCase();
+  return t === '' || t === SIN_SUPERVISOR;
+}
+
+/** true si la celda "Head mount" avisa que la cuenta no terminó sus pasos. */
+function tienePasosPendientes(texto = '') {
+  return PASOS_PENDIENTES.test(limpiar(texto));
+}
+
+// ---------------------------------------------------------------------------
+// Duplicados en "Asignaciones y entregas": qué fila gana
+// ---------------------------------------------------------------------------
+
+/**
+ * Puntúa qué tan completa es una fila de "Asignaciones y entregas".
+ *
+ * El dashboard a veces lista DOS filas con el mismo nombre: la cuenta buena
+ * (supervisor asignado, "Head mount" con botón para entregar) y una cuenta
+ * a medio crear (dropdown en "Sin supervisor" y "Aún no ha terminado sus
+ * pasos" en "Head mount").  Se puntúa para elegir siempre la buena:
+ *
+ *   · supervisor asignado ......... +2   (vale más que "Sin supervisor")
+ *   · sin pasos pendientes ........ +1
+ *
+ * @param {{supervisor?: string, pasos?: string}} fila
+ */
+function puntuarAsignacion(fila = {}) {
+  return (esSinSupervisor(fila?.supervisor) ? 0 : 2) + (tienePasosPendientes(fila?.pasos) ? 0 : 1);
+}
+
+/**
+ * Elige la fila más completa entre las que comparten nombre.
+ * El orden del dashboard sólo decide en caso de empate exacto: gana la
+ * primera, así el resultado es determinista y no depende del render.
+ *
+ * @param {Array<object>} filas   { nombre, supervisor, pasos }
+ * @returns {object|null} la mejor fila, o null si la lista venía vacía
+ */
+function elegirAsignacion(filas = []) {
+  let mejor = null;
+  let mejorPuntos = -1;
+  for (const fila of filas || []) {
+    const puntos = puntuarAsignacion(fila);
+    if (puntos > mejorPuntos) {
+      mejor = fila;
+      mejorPuntos = puntos;
+    }
+  }
+  return mejor;
+}
+
+/**
+ * Arma el mapa nombre -> supervisor cruzando la tabla "Asignaciones y entregas".
+ *
+ * Al revés que antes: si el mismo nombre aparece en varias filas, NO gana la
+ * última (que suele ser la cuenta a medio crear, en "Sin supervisor"), gana la
+ * más completa.  Ver `puntuarAsignacion` para el orden de preferencia.
+ *
+ * @param {Array<{nombre: string, supervisor: string, pasos?: string}>} asignaciones
+ * @returns {{ porNombre: Map<string,string>, duplicados: Array<object>, sinNombre: number }}
+ *   - porNombre: clave normalizada -> supervisor elegido (o "")
+ *   - duplicados: [{ nombre, veces, supervisor, descartados }] para el log
+ *   - sinNombre: filas descartadas por no tener nombre
+ */
+function prepararSupervisores(asignaciones = []) {
+  const grupos = new Map();   // clave -> [filas con ese nombre]
+  let sinNombre = 0;
+
+  for (const original of asignaciones || []) {
+    const nombre = limpiar(original?.nombre);
+    if (!nombre) {
+      sinNombre++;
+      continue;
+    }
+    const fila = {
+      nombre,
+      supervisor: limpiar(original?.supervisor),
+      pasos: limpiar(original?.pasos)
+    };
+    const clave = claveDe(nombre);
+    if (!grupos.has(clave)) grupos.set(clave, []);
+    grupos.get(clave).push(fila);
+  }
+
+  const porNombre = new Map();
+  const duplicados = [];
+
+  for (const [clave, filas] of grupos) {
+    const mejor = elegirAsignacion(filas);
+    porNombre.set(clave, mejor.supervisor);
+
+    if (filas.length > 1) {
+      duplicados.push({
+        nombre: mejor.nombre,
+        veces: filas.length - 1,
+        supervisor: mejor.supervisor,
+        descartados: filas
+          .filter((f) => f !== mejor)
+          .map((f) => (f.supervisor || 'Sin supervisor') + (tienePasosPendientes(f.pasos) ? ' (pasos pendientes)' : ''))
+      });
+    }
+  }
+
+  return { porNombre, duplicados, sinNombre };
 }
 
 /**
@@ -85,6 +211,17 @@ function prepararRegistros(registros = []) {
     for (const campo of CAMPOS) {
       if (previo[campo] === registro[campo]) continue;
       duplicado.diferencias.push(`${campo}: "${previo[campo]}" vs "${registro[campo]}"`);
+
+      // "Sin supervisor" NO es un dato: es la ausencia de supervisor.  Si una
+      // fila lo tiene y la otra trae un supervisor real, gana el real; al revés
+      // de lo que pasaba antes, donde "Sin supervisor" bloqueaba al bueno.
+      if (campo === 'supervisor') {
+        if (esSinSupervisor(previo[campo]) && !esSinSupervisor(registro[campo])) {
+          previo[campo] = registro[campo];
+        }
+        continue;
+      }
+
       if (!previo[campo] && registro[campo]) previo[campo] = registro[campo];
     }
     // El flag es acumulativo: si una fila trae unos pendientes y otra fila trae
@@ -226,8 +363,14 @@ function calcularAusentes(existentes = [], actuales = [], opciones = {}) {
 module.exports = {
   CAMPOS,
   FALTANTES_CONOCIDOS,
+  SIN_SUPERVISOR,
   limpiar,
   claveDe,
+  esSinSupervisor,
+  tienePasosPendientes,
+  puntuarAsignacion,
+  elegirAsignacion,
+  prepararSupervisores,
   prepararRegistros,
   calcularFlag,
   separarFaltantes,

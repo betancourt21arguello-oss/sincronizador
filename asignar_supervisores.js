@@ -4,7 +4,7 @@
 require('dotenv').config();
 const { createClient } = require('@supabase/supabase-js');
 const { chromium } = require('playwright');
-const { limpiar } = require('./dedupe');
+const { limpiar, esSinSupervisor, puntuarAsignacion } = require('./dedupe');
 
 const SUPABASE_URL = process.env.SUPABASE_URL || '';
 const SUPABASE_KEY = process.env.SUPABASE_KEY || '';
@@ -36,6 +36,12 @@ function determinarSupervisorPorFuente(fuente = '') {
   if (f === 'doris') return 'Doris Otalvaro';
   if (f === 'carian') return 'Carian Silvera';
   return 'Daniela Paez';
+}
+
+// Evalúa si una fila de "Asignaciones y entregas" está sin supervisor: el
+// dropdown vacío (valor "") o el texto "Sin supervisor" del dashboard.
+function estaSinSupervisor(item = {}) {
+  return item.valorActual === '' || esSinSupervisor(item.textoActual);
 }
 
 async function cerrarCookies(page) {
@@ -235,7 +241,11 @@ async function extraerTablas(page) {
               nombre,
               personaId: coincide ? coincide[1] : '',
               valorActual: select.value || '',
-              textoActual: limpiarInterno(optionSelected?.textContent)
+              textoActual: limpiarInterno(optionSelected?.textContent),
+              // Columna "Head mount": avisa "Aún no ha terminado sus pasos" cuando
+              // la cuenta existe pero quedó a medio crear.  Sirve para no
+              // asignarle supervisor a una cuenta duplicada/incompleta.
+              pasos: limpiarInterno(tds[3]?.textContent)
             });
           }
         }
@@ -319,15 +329,53 @@ async function ejecutar() {
     let conteoNuevasAsignaciones = 0;
     let conteoErrores = 0;
 
+    // ---- Un solo registro por nombre: el que gana es la fila más completa ----
+    // Si el mismo nombre aparece en varias filas de "Asignaciones y entregas"
+    // (la cuenta real y una cuenta a medio crear), el plan debe trabajar sobre
+    // UNA sola de ellas.  Antes se iteraban todas: la cuenta a medio crear
+    // ("Sin supervisor" + "Aún no ha terminado sus pasos") entraba al plan y
+    // recibía un supervisor que la cuenta real ya tenía.
+    const filasPorNombre = new Map();   // nombre normalizado -> filas
+    for (const item of domData.asignaciones) {
+      const clave = normalizarTexto(item.nombre);
+      if (!filasPorNombre.has(clave)) filasPorNombre.set(clave, []);
+      filasPorNombre.get(clave).push(item);
+    }
+
+    const asignaciones = [];
+    for (const [clave, filas] of filasPorNombre) {
+      if (filas.length === 1) {
+        asignaciones.push(filas[0]);
+        continue;
+      }
+
+      // Puntúa cada fila como "eligeAsignacion", pero conservando el objeto
+      // original (con su personaId) para poder escribir en el dropdown.
+      let mejor = null;
+      let mejorPuntos = -1;
+      for (const fila of filas) {
+        const puntos = puntuarAsignacion({ supervisor: fila.textoActual, pasos: fila.pasos });
+        if (puntos > mejorPuntos) {
+          mejor = fila;
+          mejorPuntos = puntos;
+        }
+      }
+      asignaciones.push(mejor);
+
+      console.warn(
+        `⚠️ "${mejor.nombre}" aparece en ${filas.length} filas de "Asignaciones y entregas"; ` +
+        `se trabaja sobre la más completa (personaId ${mejor.personaId || 's/desconocido'}).`
+      );
+    }
+
     // ---- Armar el plan de cambios a partir de la foto inicial ----
     // REGLA: el script SÓLO escribe sobre dropdowns cuyo valor real actual es
     // "Sin supervisor".  Cualquier dropdown que ya tenga un supervisor elegido
     // se deja intacto, sin importar el motivo (incluidos los descalificados).
     const plan = [];
-    for (const item of domData.asignaciones) {
+    for (const item of asignaciones) {
       const nombreNorm = normalizarTexto(item.nombre);
-      const estaSinSupervisor =
-        item.valorActual === '' || normalizarTexto(item.textoActual) === 'sin supervisor';
+      const sinSupervisor = estaSinSupervisor(item);
 
       // Descalificado: nunca se le asigna supervisor.  Si ya tiene uno
       // asignado no se toca (no se le quita), sólo se cuenta como respetado.
@@ -337,7 +385,7 @@ async function ejecutar() {
       }
 
       // No descalificados: nunca se toca un supervisor ya asignado
-      if (!estaSinSupervisor) {
+      if (!sinSupervisor) {
         conteoYaAsignadosRespetados++;
         continue;
       }
@@ -364,11 +412,10 @@ async function ejecutar() {
 
       // La app re-dibuja la tabla después de cada cambio: se relee antes de
       // cada paso y se vuelve a ubicar la persona por su id (el del onchange).
+      // El id es OBLIGATORIO: si un nombre está duplicado, buscar por nombre
+      // podría devolver la otra cuenta (la a medio crear) y escribir sobre ella.
       const estado = await leerTablas(page);
-      const actual =
-        estado.asignaciones.find((a) => a.personaId && a.personaId === item.personaId) ||
-        estado.asignaciones.find((a) => a.nombre === item.nombre) ||
-        estado.asignaciones.find((a) => normalizarTexto(a.nombre) === normalizarTexto(item.nombre));
+      const actual = estado.asignaciones.find((a) => a.personaId && a.personaId === item.personaId);
 
       if (!actual) {
         console.warn(`⚠️ No se encontró a "${item.nombre}" en "Asignaciones y entregas".`);
@@ -376,13 +423,10 @@ async function ejecutar() {
         continue;
       }
 
-      const ahoraSinSupervisor =
-        actual.valorActual === '' || normalizarTexto(actual.textoActual) === 'sin supervisor';
-
       // Doble protección: si al releer la tabla el dropdown ya no está en
       // "Sin supervisor" (otro proceso lo cambió primero), se respeta el valor
       // existente y no se escribe.
-      if (!ahoraSinSupervisor) {
+      if (!estaSinSupervisor(actual)) {
         conteoYaAsignadosRespetados++;
         continue;
       }

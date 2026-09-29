@@ -1,7 +1,19 @@
 // Pruebas de dedupe.js — ejecutar con: npm test
 // Sin dependencias externas: usa el runner simple de abajo + assert de Node.
 const assert = require('node:assert/strict');
-const { CAMPOS, limpiar, prepararRegistros, calcularFlag, calcularAusentes } = require('./dedupe');
+const {
+  CAMPOS,
+  limpiar,
+  claveDe,
+  esSinSupervisor,
+  tienePasosPendientes,
+  puntuarAsignacion,
+  elegirAsignacion,
+  prepararSupervisores,
+  prepararRegistros,
+  calcularFlag,
+  calcularAusentes
+} = require('./dedupe');
 
 let pasadas = 0;
 function prueba(nombre, fn) {
@@ -211,6 +223,130 @@ prueba('purga: se bloquea si la corrida vino incompleta', () => {
   assert.equal(mitad.bloqueado, true);
   assert.deepEqual(mitad.ausentes, []);
   assert.match(mitad.motivo, /menos del 50%/);
+});
+
+// =============================================================================
+// Duplicados de "Asignaciones y entregas": la cuenta buena debe ganar
+// =============================================================================
+// Caso real: "Kevin Eduardo Ledezma Ortega" aparece en DOS filas del dashboard.
+//   · una con supervisor "Francisco Campos" y botón "Entregar head mount"
+//   · otra con "Sin supervisor" y "Aún no ha terminado sus pasos" (a medio crear)
+// Antes ganaba la SEGUNDA (última en el forEach) y se perdía el supervisor.
+
+const KEVIN = 'Kevin Eduardo Ledezma Ortega';
+const FILA_BUENA = { nombre: KEVIN, supervisor: 'Francisco Campos', pasos: 'Entregar head mount' };
+const FILA_A_MEDIO_CREAR = { nombre: KEVIN, supervisor: 'Sin supervisor', pasos: 'Aún no ha terminado sus pasos' };
+
+prueba('esSinSupervisor: el texto "Sin supervisor" no cuenta como dato', () => {
+  assert.equal(esSinSupervisor('Sin supervisor'), true);
+  assert.equal(esSinSupervisor('  sin   SUPERVISOR '), true);
+  assert.equal(esSinSupervisor(''), true);
+  assert.equal(esSinSupervisor(undefined), true);
+  assert.equal(esSinSupervisor('Francisco Campos'), false);
+  assert.equal(esSinSupervisor('Carian Silvera'), false);
+});
+
+prueba('tienePasosPendientes: detecta la cuenta a medio crear', () => {
+  assert.equal(tienePasosPendientes('Aún no ha terminado sus pasos'), true);
+  assert.equal(tienePasosPendientes('aun no ha terminado sus pasos'), true);
+  assert.equal(tienePasosPendientes('Entregar head mount'), false);
+  assert.equal(tienePasosPendientes(''), false);
+});
+
+prueba('puntuarAsignacion: la cuenta con supervisor vale más que la vacía', () => {
+  const buena = puntuarAsignacion(FILA_BUENA);
+  const aMedioCrear = puntuarAsignacion(FILA_A_MEDIO_CREAR);
+  assert.ok(buena > aMedioCrear, `buena=${buena} debería ganarle a aMedioCrear=${aMedioCrear}`);
+});
+
+prueba('elegirAsignacion: gana la cuenta buena aunque venga después', () => {
+  const ganador = elegirAsignacion([FILA_A_MEDIO_CREAR, FILA_BUENA]);
+  assert.equal(ganador, FILA_BUENA);
+});
+
+prueba('elegirAsignacion: gana la cuenta buena aunque venga antes', () => {
+  const ganador = elegirAsignacion([FILA_BUENA, FILA_A_MEDIO_CREAR]);
+  assert.equal(ganador, FILA_BUENA);
+});
+
+prueba('prepararSupervisores: el mapa entrega el supervisor real de Kevin', () => {
+  const { porNombre, duplicados, sinNombre } = prepararSupervisores([
+    FILA_A_MEDIO_CREAR,   // va primero a propósito
+    FILA_BUENA
+  ]);
+  assert.equal(porNombre.get(claveDe(KEVIN)), 'Francisco Campos');
+  assert.equal(porNombre.get(KEVIN.toLowerCase()), 'Francisco Campos');
+  assert.equal(sinNombre, 0);
+  assert.equal(duplicados.length, 1);
+  assert.equal(duplicados[0].nombre, KEVIN);
+  assert.equal(duplicados[0].veces, 1);
+  assert.equal(duplicados[0].supervisor, 'Francisco Campos');
+});
+
+prueba('prepararSupervisores: no rompe los nombres sin duplicados', () => {
+  const { porNombre, duplicados } = prepararSupervisores([
+    { nombre: 'Albany Acosta', supervisor: 'Sin supervisor', pasos: 'Entregar head mount' },
+    { nombre: 'Roger Mendez', supervisor: 'Francisco Campos', pasos: 'Entregar head mount' }
+  ]);
+  assert.equal(porNombre.get(claveDe('Albany Acosta')), 'Sin supervisor');
+  assert.equal(porNombre.get(claveDe('Roger Mendez')), 'Francisco Campos');
+  assert.deepEqual(duplicados, []);
+});
+
+prueba('prepararSupervisores: descarta filas sin nombre', () => {
+  const { porNombre, sinNombre } = prepararSupervisores([
+    { nombre: '   ', supervisor: 'Francisco Campos' },
+    { nombre: '', supervisor: 'Daniela Paez' }
+  ]);
+  assert.equal(sinNombre, 2);
+  assert.equal(porNombre.size, 0);
+});
+
+prueba('prepararRegistros: "Sin supervisor" NO bloquea al supervisor real', () => {
+  // Réplica del bug: la fila a medio crear llegaba con "Sin supervisor" y, como
+  // es un string no vacío, impedía que el duplicado trajera el supervisor bueno.
+  const { registros, duplicados } = prepararRegistros([
+    { nombre: KEVIN, supervisor: 'Sin supervisor', flag: 'capacitación, examen, firma' },
+    { nombre: KEVIN, supervisor: 'Francisco Campos', flag: '' }
+  ]);
+  assert.equal(registros.length, 1);
+  assert.equal(registros[0].supervisor, 'Francisco Campos');
+  assert.equal(duplicados.length, 1);
+  assert.ok(
+    duplicados[0].diferencias.some((d) => d.startsWith('supervisor:')),
+    'el log debe avisar del cambio de supervisor'
+  );
+});
+
+prueba('prepararRegistros: un supervisor real nunca se pisa por "Sin supervisor"', () => {
+  // Orden inverso: la buena primero. El valor bueno debe conservarse.
+  const { registros } = prepararRegistros([
+    { nombre: KEVIN, supervisor: 'Francisco Campos' },
+    { nombre: KEVIN, supervisor: 'Sin supervisor' }
+  ]);
+  assert.equal(registros.length, 1);
+  assert.equal(registros[0].supervisor, 'Francisco Campos');
+});
+
+prueba('prepararRegistros: dos "Sin supervisor" quedan como "Sin supervisor"', () => {
+  const { registros } = prepararRegistros([
+    { nombre: 'Nueva Sin Datos', supervisor: 'Sin supervisor' },
+    { nombre: 'Nueva Sin Datos', supervisor: 'Sin supervisor' }
+  ]);
+  assert.equal(registros.length, 1);
+  assert.equal(registros[0].supervisor, 'Sin supervisor');
+});
+
+prueba('flujo completo: el registro de Kevin conserva supervisor y pendientes', () => {
+  // Reproduce el cruce de index.js: mapa de supervisores + tabla "Su equipo".
+  const { porNombre } = prepararSupervisores([FILA_A_MEDIO_CREAR, FILA_BUENA]);
+  const supervisor = porNombre.get(claveDe(KEVIN)) || 'Sin supervisor';
+
+  const { registros } = prepararRegistros([
+    { nombre: KEVIN, fuente: 'Francisco', horas_aprobadas: '0', en_espera_qc: '0', no_aprobadas: '0', supervisor, flag: 'capacitación, examen, firma' }
+  ]);
+  assert.equal(registros[0].supervisor, 'Francisco Campos');
+  assert.equal(registros[0].flag, 'capacitación, examen, firma');
 });
 
 console.log(`\n${pasadas} prueba(s) correcta(s)${process.exitCode ? ' — hay fallos ❌' : ' ✅'}`);

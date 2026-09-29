@@ -9,7 +9,7 @@
 require('dotenv').config();
 const { createClient } = require('@supabase/supabase-js');
 const { chromium } = require('playwright');
-const { limpiar, prepararRegistros, calcularFlag, calcularAusentes } = require('./dedupe');
+const { limpiar, prepararRegistros, prepararSupervisores, calcularFlag, calcularAusentes } = require('./dedupe');
 const { tomarSnapshot } = require('./snapshot');
 
 const SUPABASE_URL = process.env.SUPABASE_URL || '';
@@ -329,7 +329,12 @@ async function scrape() {
             const select = tds[2]?.querySelector('select.eqsel');
             const optionElegida = select ? select.querySelector('option[selected]') : null;
             const supervisor = optionElegida ? optionElegida.textContent.trim() : 'Sin supervisor';
-            datos.asignaciones.push({ nombre, supervisor });
+            // Columna "Head mount": si la cuenta no terminó sus pasos, el
+            // dashboard lo avisa con un texto en vez del botón de entrega.
+            // Sirve para distinguir una cuenta a medio crear de la cuenta real
+            // cuando el mismo nombre aparece en dos filas.
+            const pasos = tds[3]?.textContent.trim() || '';
+            datos.asignaciones.push({ nombre, supervisor, pasos });
           }
         });
       }
@@ -376,13 +381,25 @@ async function scrape() {
     });
 
     // ---- Cruce de datos: asignar Supervisor (tabla 1) a cada miembro (tabla 2) ----
-    const supervisorPorNombre = new Map();
-    datos.asignaciones.forEach((a) => {
-      const nombre = limpiar(a.nombre);
-      if (nombre && a.supervisor) {
-        supervisorPorNombre.set(nombre.toLocaleLowerCase(), limpiar(a.supervisor));
-      }
-    });
+    // Un mismo nombre puede aparecer en VARIAS filas de "Asignaciones y entregas":
+    // la cuenta real (con supervisor asignado) y una cuenta a medio crear que el
+    // dashboard lista como "Sin supervisor" + "Aún no ha terminado sus pasos".
+    // Antes ganaba la ÚLTIMA fila (por eso se perdía el supervisor bueno).
+    // Ahora gana la más completa; ver prepararSupervisores() en dedupe.js.
+    const {
+      porNombre: supervisorPorNombre,
+      duplicados: supervisoresDuplicados
+    } = prepararSupervisores(datos.asignaciones);
+
+    if (supervisoresDuplicados.length > 0) {
+      console.warn(`⚠️ ${supervisoresDuplicados.length} nombre(s) con varias filas en "Asignaciones y entregas":`);
+      supervisoresDuplicados.forEach((d) => {
+        console.warn(
+          `   · ${d.nombre} (x${d.veces + 1}) → se toma "${d.supervisor || 'Sin supervisor'}"` +
+          ` · se descarta: ${d.descartados.join(' | ')}`
+        );
+      });
+    }
 
     const registros = datos.equipo.map((m) => {
       const nombre = limpiar(m.nombre);

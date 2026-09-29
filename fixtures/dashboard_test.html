@@ -78,6 +78,7 @@
   //   Alejandra     -> sin cambio                (ya tiene supervisor)
   //   Asesor 001    -> sin cambio                (ya tiene supervisor)
   //   Roger         -> sin cambio                (ya tiene supervisor)
+  //   Kevin (dup)   -> sin cambio                (2 filas: gana la que tiene supervisor)
   const OPC = [
     ['', 'Sin supervisor'],
     ['e41c81e4-672b-4ff2-9093-930636768547', 'Carian Silvera'],
@@ -85,21 +86,29 @@
     ['3f844541-cb83-4111-9935-55bcdd20d745', 'Doris Otalvaro'],
     ['894ec105-7a57-4637-8440-e43f43cbe5a7', 'Francisco Campos']
   ];
+  // Cada fila es [personaId, nombre, supervisorActual ('' = Sin supervisor),
+  // pasosPendientes].  El último campo reproduce el caso real de
+  // "Kevin Eduardo Ledezma Ortega": el portal lista DOS cuentas con el mismo
+  // nombre, una buena (con supervisor) y otra a medio crear
+  // ("Aún no ha terminado sus pasos").  El script debe trabajar sobre la buena.
   const FILAS = [
-    ['0ed3d9fd-17ee-41d3-8596-cbc5333839ae', 'Albany Acosta', ''],
-    ['1dd79f25-fa23-40a0-b1b6-f06b03e7d50a', 'Anixela C Quinones G', ''],
-    ['47d17e1d-a939-47b6-b95c-a48bd74dcc38', 'Luis Diaz', ''],
-    ['2cf20e96-5a71-4fd3-aebe-799d03cf3d47', 'Melissa Goncalves Pereira', ''],
-    ['cedd410e-e57c-45e5-8544-4e5c128c1c07', 'Mariangel Gabriela Espejo Moreno', ''],
-    ['07c9bbdc-97ea-4db5-b263-551c5897dffa', 'Waleska Carolina Arguelles Cárdenas', ''],
-    ['e97128a3-a74c-4772-8d0f-1d4c98c90ff1', 'Kevin Eduardo Ledezma Ortega', '894ec105-7a57-4637-8440-e43f43cbe5a7'],
-    ['7d1a3095-ebfc-4929-bd06-cf7ffb730ce9', 'Alejandra Valentina Rojas Cumana', '894ec105-7a57-4637-8440-e43f43cbe5a7'],
-    ['453de1c7-3680-4632-a2ff-a583bc9950c8', 'Asesor Comercial 001', 'e41c81e4-672b-4ff2-9093-930636768547'],
-    ['77e8c47b-695f-4a95-88b1-c1d103c4f7b2', 'Roger Mendez', '894ec105-7a57-4637-8440-e43f43cbe5a7']
+    ['0ed3d9fd-17ee-41d3-8596-cbc5333839ae', 'Albany Acosta', '', false],
+    ['1dd79f25-fa23-40a0-b1b6-f06b03e7d50a', 'Anixela C Quinones G', '', false],
+    ['47d17e1d-a939-47b6-b95c-a48bd74dcc38', 'Luis Diaz', '', false],
+    ['2cf20e96-5a71-4fd3-aebe-799d03cf3d47', 'Melissa Goncalves Pereira', '', false],
+    ['cedd410e-e57c-45e5-8544-4e5c128c1c07', 'Mariangel Gabriela Espejo Moreno', '', false],
+    ['07c9bbdc-97ea-4db5-b263-551c5897dffa', 'Waleska Carolina Arguelles Cárdenas', '', false],
+    ['e97128a3-a74c-4772-8d0f-1d4c98c90ff1', 'Kevin Eduardo Ledezma Ortega', '894ec105-7a57-4637-8440-e43f43cbe5a7', false],
+    // Duplicado de Kevin: cuenta a medio crear, SIN supervisor. Va DESPUÉS a
+    // propósito, porque antes ganaba la última fila y se perdía el supervisor.
+    ['a1b2c3d4-0000-4000-8000-00000000kevin', 'Kevin Eduardo Ledezma Ortega', '', true],
+    ['7d1a3095-ebfc-4929-bd06-cf7ffb730ce9', 'Alejandra Valentina Rojas Cumana', '894ec105-7a57-4637-8440-e43f43cbe5a7', false],
+    ['453de1c7-3680-4632-a2ff-a583bc9950c8', 'Asesor Comercial 001', 'e41c81e4-672b-4ff2-9093-930636768547', false],
+    ['77e8c47b-695f-4a95-88b1-c1d103c4f7b2', 'Roger Mendez', '894ec105-7a57-4637-8440-e43f43cbe5a7', false]
   ];
   const tb = document.getElementById('tbody-asig');
   FILAS.forEach(function (fila) {
-    const id = fila[0], nombre = fila[1], actual = fila[2];
+    const id = fila[0], nombre = fila[1], actual = fila[2], pasosPendientes = fila[3];
     const tr = document.createElement('tr');
     tr.innerHTML =
       '<td style="font-weight:600">' + nombre + '</td>' +
@@ -109,7 +118,11 @@
         return '<option value="' + o[0] + '"' + (o[0] === actual ? ' selected' : '') + '>' + o[1] + '</option>';
       }).join('') +
       '</select></td>' +
-      '<td style="text-align:right"><button class="mini ghost" onclick="epxEntregaHM(\'' + id + '\')">Entregar head mount</button></td>';
+      '<td style="text-align:right">' +
+        (pasosPendientes
+          ? '<span class="epx-falta">Aún no ha terminado sus pasos</span>'
+          : '<button class="mini ghost" onclick="epxEntregaHM(\'' + id + '\')">Entregar head mount</button>') +
+      '</td>';
     tb.appendChild(tr);
   });
 </script>
