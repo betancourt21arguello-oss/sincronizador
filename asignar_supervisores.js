@@ -35,6 +35,7 @@ function determinarSupervisorPorFuente(fuente = '') {
   if (f === 'empresa') return 'Daniela Paez';
   if (f === 'doris') return 'Doris Otalvaro';
   if (f === 'carian') return 'Carian Silvera';
+  if (f === 'gledys') return 'Gledys Reyes';
   return 'Daniela Paez';
 }
 

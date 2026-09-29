@@ -15,7 +15,8 @@ const UUID = {
   carian: 'e41c81e4-672b-4ff2-9093-930636768547',
   daniela: '1be0235b-c81d-4287-8df5-88142c89abf3',
   doris: '3f844541-cb83-4111-9935-55bcdd20d745',
-  francisco: '894ec105-7a57-4637-8440-e43f43cbe5a7'
+  francisco: '894ec105-7a57-4637-8440-e43f43cbe5a7',
+  gledys: '6c9a4e2b-1d77-4f30-9a55-0b7e2c8d41fa'
 };
 
 const ID = {
@@ -30,7 +31,8 @@ const ID = {
   kevinDuplicado: 'a1b2c3d4-0000-4000-8000-00000000kevin',
   alejandra: '7d1a3095-ebfc-4929-bd06-cf7ffb730ce9',
   asesor001: '453de1c7-3680-4632-a2ff-a583bc9950c8',
-  roger: '77e8c47b-695f-4a95-88b1-c1d103c4f7b2'
+  roger: '77e8c47b-695f-4a95-88b1-c1d103c4f7b2',
+  yajaira: '5f0b8d31-9c47-4e62-b3a8-27d4e1f0a95c'
 };
 
 const cambios = [];   // { personaId, supervisorId } recibidos del fixture
@@ -123,6 +125,10 @@ async function main() {
     assert.deepEqual(cambiosDe(ID.luisDiaz), [UUID.carian]);
   });
 
+  prueba('asigna Gledys Reyes a Yajaira (Sin supervisor + fuente Gledys)', () => {
+    assert.deepEqual(cambiosDe(ID.yajaira), [UUID.gledys]);
+  });
+
   prueba('asigna Daniela Paez a Melissa (Sin supervisor + fuente desconocida)', () => {
     assert.deepEqual(cambiosDe(ID.melissa), [UUID.daniela]);
   });
@@ -163,8 +169,8 @@ async function main() {
     assert.deepEqual(cambiosDe(ID.roger), []);
   });
 
-  prueba('en total hace 4 cambios: sólo asignaciones, ningún reset', () => {
-    assert.equal(cambios.length, 4, `llegaron ${cambios.length} cambios`);
+  prueba('en total hace 5 cambios: sólo asignaciones, ningún reset', () => {
+    assert.equal(cambios.length, 5, `llegaron ${cambios.length} cambios`);
   });
 
   prueba('ningún cambio escribe el valor vacío (nadie queda Sin supervisor)', () => {
