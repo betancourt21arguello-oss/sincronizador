@@ -2,12 +2,10 @@ name: Scraper Daily Podio
 
 on:
   schedule:
-    # Cada hora entre las 7:00 AM y las 7:00 PM hora de Venezuela (UTC-4)
-    # 7 AM VZ = 11:00 UTC ... 7 PM VZ = 23:00 UTC
-    - cron: '0 11-23 * * *'
-    # Cierre / Consolidado final del día a las 8:00 PM hora de Venezuela (UTC-4)
-    # 8 PM VZ = 00:00 UTC (medianoche UTC)
-    - cron: '0 0 * * *'
+    # Corre cada hora junto a asignar_supervisores.yml y scraper.yml, entre las
+    # 6:00 AM y las 9:00 PM hora de Venezuela (UTC-4).
+    # 6 AM VZ = 10:00 UTC ... 9 PM VZ = 01:00 UTC (día siguiente)
+    - cron: '0 10-23,0-1 * * *'
   workflow_dispatch:
 
 jobs:

@@ -2,12 +2,10 @@ name: Scraper EmpowerLink
 
 on:
   schedule:
-    # Cada hora entre 6:00 AM y 10:00 PM hora de Venezuela (UTC-4)
-    # 6 AM VZ = 10 UTC ... 10 PM VZ = 02 UTC (día siguiente)
-    - cron: '0 10-23,0-2 * * *'
-    # Snapshot diario: 8:00 PM hora de Venezuela (UTC-4)
-    # 8 PM VZ = 00:00 UTC (medianoche)
-    - cron: '0 0 * * *'
+    # Corre cada hora junto a asignar_supervisores.yml y daily-podio.yml, entre
+    # las 6:00 AM y las 9:00 PM hora de Venezuela (UTC-4).
+    # 6 AM VZ = 10 UTC ... 9 PM VZ = 01 UTC (día siguiente)
+    - cron: '0 10-23,0-1 * * *'
   workflow_dispatch:
 
 jobs:
@@ -38,16 +36,9 @@ jobs:
           EMPOWER_PASS: ${{ secrets.EMPOWER_PASS }}
         run: node index.js
 
-  # Asignación de supervisores: se dispara cada vez que termina el scrape
-  # (schedule o workflow_dispatch de este workflow) reutilizando el workflow
-  # asignar_supervisores.yml.
-  asignar:
-    needs: scrape
-    uses: ./.github/workflows/asignar_supervisores.yml
-    secrets: inherit
-
   # Snapshot diario de equipo_empowerlink → equipo_snapshot
-  # Se ejecuta a las 00:00 UTC (= 8:00 PM hora Caracas / UTC-4)
+  # Este workflow corre cada hora (6 AM - 9 PM VZ), así que el job se
+  # ejecuta en cada corrida; la operación es idempotente.
   # Requiere la tabla equipo_snapshot creada por la migración 0003.
   # Si pg_cron está habilitado en Supabase, este job es redundante pero no
   # problemático (la función SQL es idempotente).

@@ -1,8 +1,13 @@
 name: Asignar Supervisores EmpowerLink
 
 on:
-  # Se invoca automáticamente al final de "Scraper EmpowerLink" (scraper.yml)
-  # mediante workflow_call, y también puede iniciarse manualmente.
+  # Corre cada hora junto a daily-podio.yml y scraper.yml, entre las 6:00 AM y
+  # las 9:00 PM hora de Venezuela (UTC-4).
+  # 6 AM VZ = 10:00 UTC ... 9 PM VZ = 01:00 UTC (día siguiente)
+  schedule:
+    - cron: '0 10-23,0-1 * * *'
+  # También puede iniciarse manualmente o invocarse desde otro workflow
+  # (workflow_call).
   workflow_call:
   workflow_dispatch:
 

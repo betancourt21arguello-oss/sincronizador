@@ -59,9 +59,12 @@ git push -u origin main
 ## 5. Verificar la ejecución
 
 - En la pestaña **Actions** verás el historial de ejecuciones.
-- El workflow corre **cada hora** entre las **6:00 AM y las 10:00 PM hora de Venezuela** (UTC-4).
-- Al terminar el scrape, el job `asignar` se ejecuta automáticamente y lanza
-  el workflow reutilizable `asignar_supervisores.yml` (asignación de supervisores).
+- Los tres workflows (`scraper.yml`, `daily-podio.yml` y `asignar_supervisores.yml`)
+  corren **los tres a la vez, cada hora**, desde las **6:00 AM hasta las 9:00 PM
+  hora de Venezuela** (UTC-4). Los tres comparten el mismo cron:
+  `0 10-23,0-1 * * *`.
+- `asignar_supervisores.yml` ya no se encadena al final de `scraper.yml`: tiene su
+  propia `schedule`, así que corre una vez por hora y no se duplica.
 - Si algo falla, haz clic en la ejecución para ver los logs y diagnosticar.
 
 ---
@@ -128,8 +131,9 @@ cierre. No son 7: se comprobó contra los totales que publica el portal.
 `horas_en_espera_qc` (sumando la semana **antes** de restar, porque el QC aprueba
 con retraso y la resta día a día daría negativos falsos) y `horas_producidas`.
 
-El cron `0 0 * * *` (00:00 UTC) es el **domingo 20:00 VZ**: cae exacto en el
-cierre de semana.
+El paso `podio_semanal` corre en todas las corridas, pero la de las **20:00 VZ**
+(00:00 UTC, la hora `0` del rango `10-23,0-1`) cae exacto en el cierre de semana
+del domingo.
 
 ### Comandos
 
@@ -213,9 +217,9 @@ en corridas distintas.
 ### Workflow
 
 - Archivo: `.github/workflows/daily-podio.yml`
-- Corre **cada hora de 7:00 AM a 7:00 PM** y a las **8:00 PM** hora de Venezuela (UTC-4):
-  - `0 11-23 * * *` → 7 AM … 7 PM (Venezuela)
-  - `0 0 * * *`    → 8 PM (Venezuela) — corrida de cierre del día
+- Corre **junto a los otros dos workflows, cada hora de 6:00 AM a 9:00 PM**
+  hora de Venezuela (UTC-4):
+  - `0 10-23,0-1 * * *` → 6 AM … 9 PM (Venezuela)
 - Usa los **mismos 4 secrets** ya configurados.
 
 ### Probar localmente
