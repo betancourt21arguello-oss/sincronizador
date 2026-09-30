@@ -6,10 +6,11 @@
 //    (capacitación, examen, firma, datos bancarios; vacío = al día)
 // 5. Deduplica por nombre (PostgreSQL rechaza un upsert que toque la misma
 //    fila dos veces dentro de un mismo lote) y escribe en Supabase sin duplicar
+// 6. Marca estado = 'inactivo' en quien aparece sin supervisor
 require('dotenv').config();
 const { createClient } = require('@supabase/supabase-js');
 const { chromium } = require('playwright');
-const { limpiar, prepararRegistros, prepararSupervisores, prepararBuzones, calcularFlag, calcularAusentes } = require('./dedupe');
+const { limpiar, prepararRegistros, prepararSupervisores, prepararBuzones, calcularFlag, calcularAusentes, nombresInactivos, ESTADO_INACTIVO } = require('./dedupe');
 const { tomarSnapshot } = require('./snapshot');
 const { leerBuzones } = require('./buzones');
 
@@ -74,6 +75,76 @@ async function upsertPorLotes(filas) {
     throw new Error('No se pudo escribir ningún registro en Supabase.');
   }
   return escritos;
+}
+
+// --- Marcar `estado = 'inactivo'` en quien aparece sin supervisor ---------
+// Va DESPUÉS del upsert y como UPDATE separado, no como una columna más del
+// lote.  Razón: la columna `estado` también la edita el usuario a mano con
+// valores que el scraper no conoce ("en proceso", "debe entregar headmount").
+// Incluirla en el upsert los pisaría en cada corrida.  Aquí solo se escribe la
+// única transición que el scraper es dueño de: poner 'inactivo'.
+//
+// Es idempotente: el filtro de estado deja fuera las filas ya marcadas, así
+// que no se vuelve a disparar el trigger de updated_at ni se cuentan como
+// cambio en cada corrida.
+//
+// DOS DETALLES QUE IMPORTAN (verificados contra Supabase, no supuestos):
+//
+//  1) No se puede filtrar solo con `.neq('estado','inactivo')`.  En SQL,
+//     `estado <> 'inactivo'` es NULL —ni verdadero ni falso— cuando `estado`
+//     es NULL, así que PostgREST omite esas filas y nunca se marcarían.  Y las
+//     filas nuevas o sin `estado` justo vienen en NULL.  Por eso el filtro es
+//     `.or('estado.is.null,estado.neq.inactivo')`: incluye el NULL a mano.
+//  2) Este PostgREST no devuelve la cabecera de conteo: `count` sale null
+//     aunque pidas `count:'exact'`.  La cantidad real se saca de `data.length`
+//     (por eso el `.select('nombre')` sin `head:true`, que además da el detalle
+//     de a quién se le cambió, útil si hay que auditar).
+async function marcarInactivos(filas) {
+  const nombres = nombresInactivos(filas);
+
+  if (nombres.length === 0) {
+    console.log(`💤 Estado: nadie sin supervisor, no hay nada que marcar.`);
+    return 0;
+  }
+
+  console.log(`🚫 Marcando estado = "${ESTADO_INACTIVO}" en ${nombres.length} persona(s) sin supervisor...`);
+
+  let marcados = 0;
+  let errores = 0;
+
+  for (let i = 0; i < nombres.length; i += TAMANO_BORRADO) {
+    const lote = nombres.slice(i, i + TAMANO_BORRADO);
+    const { data, error } = await supabase
+      .from(TABLA_DESTINO)
+      .update({ estado: ESTADO_INACTIVO })
+      .in('nombre', lote)
+      .or(`estado.is.null,estado.neq.${ESTADO_INACTIVO}`)
+      .select('nombre');
+
+    if (error) {
+      errores += lote.length;
+      console.error(`   ❌ No se pudo marcar un lote de ${lote.length}: ${error.message}`);
+      continue;
+    }
+
+    // data = SOLO las filas que cambiaron; las que ya estaban en 'inactivo'
+    // quedaron fuera por el filtro, así que no cuentan como cambio.
+    const cambiados = (data || []).length;
+    marcados += cambiados;
+    if (cambiados > 0 && i === 0) {
+      const muestra = data.slice(0, 5).map((r) => r.nombre).join(', ')
+        + (cambiados > 5 ? ` … (+${cambiados - 5})` : '');
+      console.log(`   · ${muestra}`);
+    }
+  }
+
+  const yaMarcados = nombres.length - marcados - errores;
+  console.log(`✅ Estado: ${marcados} marcado(s) como "${ESTADO_INACTIVO}", ${yaMarcados} ya lo estaban.`);
+  if (errores > 0) {
+    console.warn(`⚠️ ${errores} registro(s) no se pudieron marcar.`);
+  }
+
+  return marcados;
 }
 
 // --- Cerrar el banner de cookies (Elfsight Cookie Consent) si aparece ---
@@ -530,6 +601,12 @@ async function scrape() {
         }
       }
     }
+
+    // ---- Estado: 'inactivo' para quien aparece sin supervisor ----
+    // Va al final, después de la limpieza: así solo se marcan las filas que de
+    // verdad quedaron en la tabla, y no se pierde una llamada de red marcando
+   // alguien que acto seguido se borra por estar fuera del dashboard.
+    await marcarInactivos(filas);
 
   } catch (error) {
     console.error('❌ Error durante la sincronización:', error.message);

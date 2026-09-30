@@ -15,6 +15,8 @@
 // 3) calcularAusentes(): decide qué filas viejas se pueden borrar cuando ya no
 //    aparecen en el dashboard, con bloqueo de seguridad si la corrida vino
 //    incompleta.
+// 4) calcularEstado() / nombresInactivos(): marcan `estado = 'inactivo'` para
+//    quien aparece sin supervisor.
 // =============================================================================
 
 // Columnas de equipo_empowerlink que sincroniza el scraper
@@ -72,6 +74,58 @@ function claveDe(nombre = '') {
 function esSinSupervisor(texto = '') {
   const t = limpiar(texto).toLocaleLowerCase();
   return t === '' || t === SIN_SUPERVISOR;
+}
+
+// ---------------------------------------------------------------------------
+// Estado: 'inactivo' para quien no tiene supervisor
+// ---------------------------------------------------------------------------
+
+// Valores que escribe el scraper en la columna `estado`.
+const ESTADO_INACTIVO = 'inactivo';
+
+/**
+ * Calcula el `estado` de una persona a partir de su supervisor.
+ *
+ *   · supervisor "Sin supervisor" (o vacío) → 'inactivo'
+ *   · supervisor con nombre real             → null  (= NO TOCAR)
+ *
+ * POR QUE DEVUELVE null Y NO 'activo'
+ * La columna `estado` de la tabla NO es solo del scraper: el usuario la edita a
+ * mano con otros valores ("en proceso", "debe entregar headmount").  Si aquí se
+ * devolviera 'activo', el upsert borraría esos valores en cada corrida.
+ * Devolver null hace que la ausencia de dato NO sea una orden de escritura: la
+ * única transición que el scraper hace es poner 'inactivo', y nada más.
+ *
+ * @param {string} supervisor valor de la columna `supervisor` ya normalizado
+ * @returns {'inactivo'|null}
+ */
+function calcularEstado(supervisor = '') {
+  return esSinSupervisor(supervisor) ? ESTADO_INACTIVO : null;
+}
+
+/**
+ * Nombres a los que hay que marcarles `estado = 'inactivo'` en esta corrida.
+ *
+ * Filtra por el supervisor YA FUSIONADO (dedupe.js gana el supervisor real al
+ * "Sin supervisor"), así que una persona que aparece en dos filas del dashboard
+ * con una buena y otra a medio crear NO se marca inactiva por error.
+ *
+ * @param {Array<{nombre: string, supervisor: string}>} registros lote ya deduplicado
+ * @returns {string[]} nombres limpios, sin repetir y en orden de aparición
+ */
+function nombresInactivos(registros = []) {
+  const vistos = new Set();
+  const salida = [];
+
+  for (const r of registros || []) {
+    if (calcularEstado(r?.supervisor) !== ESTADO_INACTIVO) continue;
+    const nombre = limpiar(r?.nombre);
+    if (!nombre || vistos.has(nombre.toLocaleLowerCase())) continue;
+    vistos.add(nombre.toLocaleLowerCase());
+    salida.push(nombre);
+  }
+
+  return salida;
 }
 
 /** true si la celda "Head mount" avisa que la cuenta no terminó sus pasos. */
@@ -466,9 +520,12 @@ module.exports = {
   CAMPOS_TODOS,
   FALTANTES_CONOCIDOS,
   SIN_SUPERVISOR,
+  ESTADO_INACTIVO,
   limpiar,
   claveDe,
   esSinSupervisor,
+  calcularEstado,
+  nombresInactivos,
   tienePasosPendientes,
   puntuarAsignacion,
   elegirAsignacion,

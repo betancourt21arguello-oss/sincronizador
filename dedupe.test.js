@@ -9,6 +9,8 @@ const {
   limpiar,
   claveDe,
   esSinSupervisor,
+  calcularEstado,
+  nombresInactivos,
   tienePasosPendientes,
   puntuarAsignacion,
   elegirAsignacion,
@@ -497,6 +499,80 @@ prueba('flujo completo: DOM + RPC se cruzan y el id real gana', () => {
   assert.equal(albany.clave_lista, true);
   assert.equal(ana.correo_institucional, '');
   assert.equal(ana.buzon_creado, false);
+});
+
+// =============================================================================
+// Estado: 'inactivo' para quien aparece sin supervisor
+// =============================================================================
+
+prueba('calcularEstado: sin supervisor devuelve "inactivo"', () => {
+  assert.equal(calcularEstado('Sin supervisor'), 'inactivo');
+  assert.equal(calcularEstado('sin supervisor'), 'inactivo');   // sin mayúsculas
+  assert.equal(calcularEstado('  Sin Supervisor  '), 'inactivo'); // con espacios
+  assert.equal(calcularEstado(''), 'inactivo');                  // vacío = sin dato
+  assert.equal(calcularEstado(undefined), 'inactivo');
+  assert.equal(calcularEstado(null), 'inactivo');
+});
+
+prueba('calcularEstado: con supervisor real devuelve null (NO TOCAR)', () => {
+  // null y no 'activo' a propósito: la columna `estado` también la edita el
+  // usuario a mano ("en proceso", "debe entregar headmount") y el scraper no
+  // debe pisar esos valores.
+  assert.equal(calcularEstado('Francisco Campos'), null);
+  assert.equal(calcularEstado('Daniela Paez'), null);
+  assert.equal(calcularEstado('Carian Silvera'), null);
+});
+
+prueba('nombresInactivos: lista solo a quien no tiene supervisor', () => {
+  const salida = nombresInactivos([
+    { nombre: 'Albany Acosta', supervisor: 'Sin supervisor' },
+    { nombre: 'Roger Mendez', supervisor: 'Francisco Campos' },
+    { nombre: 'Ana Izquierdo', supervisor: 'Sin supervisor' },
+    { nombre: 'Luis Diaz', supervisor: 'Carian Silvera' }
+  ]);
+  assert.deepEqual(salida, ['Albany Acosta', 'Ana Izquierdo']);
+});
+
+prueba('nombresInactivos: no repite ni deja pasar nombres vacíos', () => {
+  const salida = nombresInactivos([
+    { nombre: 'Albany Acosta', supervisor: 'Sin supervisor' },
+    { nombre: '  albany   ACOSTA  ', supervisor: 'Sin supervisor' }, // mismo nombre
+    { nombre: '   ', supervisor: 'Sin supervisor' },               // sin nombre
+    { nombre: undefined, supervisor: 'Sin supervisor' }
+  ]);
+  assert.deepEqual(salida, ['Albany Acosta']);
+});
+
+prueba('nombresInactivos: el supervisor bueno gana y NO se marca inactivo', () => {
+  // Caso real: el dashboard lista dos veces a la misma persona, una con
+  // supervisor real y otra a medio crear.  El lote que llega a Supabase ya
+  // viene fusionado (dedupe.js), así que con el supervisor bueno no se marca.
+  const { registros } = prepararRegistros([
+    { nombre: KEVIN, supervisor: 'Sin supervisor' },
+    { nombre: KEVIN, supervisor: 'Francisco Campos' }
+  ]);
+  assert.deepEqual(nombresInactivos(registros), []);
+});
+
+prueba('flujo completo: los sin supervisor salen marcados y los demás no', () => {
+  const registros = prepararRegistros([
+    { nombre: 'Albany Acosta', supervisor: 'Sin supervisor' },
+    { nombre: 'Roger Mendez', supervisor: 'Francisco Campos' },
+    { nombre: 'Kevin Eduardo Ledezma Ortega', supervisor: 'Sin supervisor' },
+    { nombre: 'Kevin Eduardo Ledezma Ortega', supervisor: 'Sin supervisor' }
+  ]).registros;
+
+  const salida = nombresInactivos(registros);
+  assert.equal(salida.length, 2);
+  assert.ok(salida.includes('Albany Acosta'));
+  assert.ok(salida.includes(KEVIN));
+  assert.ok(!salida.includes('Roger Mendez'));
+});
+
+prueba('nombresInactivos: un lote vacío o sin inactivos no rompe nada', () => {
+  assert.deepEqual(nombresInactivos([]), []);
+  assert.deepEqual(nombresInactivos(undefined), []);
+  assert.deepEqual(nombresInactivos([{ nombre: 'Roger Mendez', supervisor: 'Francisco Campos' }]), []);
 });
 
 console.log(`\n${pasadas} prueba(s) correcta(s)${process.exitCode ? ' — hay fallos ❌' : ' ✅'}`);
