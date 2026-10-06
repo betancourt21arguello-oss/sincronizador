@@ -59,12 +59,11 @@ git push -u origin main
 ## 5. Verificar la ejecución
 
 - En la pestaña **Actions** verás el historial de ejecuciones.
-- Los tres workflows (`scraper.yml`, `daily-podio.yml` y `asignar_supervisores.yml`)
-  corren **los tres a la vez, cada hora**, desde las **6:00 AM hasta las 9:00 PM
-  hora de Venezuela** (UTC-4). Los tres comparten el mismo cron:
-  `0 10-23,0-1 * * *`.
-- `asignar_supervisores.yml` ya no se encadena al final de `scraper.yml`: tiene su
-  propia `schedule`, así que corre una vez por hora y no se duplica.
+- El workflow `scraper.yml` contiene las 3 acciones (scraper, snapshot y
+  daily-podio) que se ejecutan **las tres a la vez**, cada hora, desde las
+  **6:00 AM hasta las 8:00 PM** hora de Venezuela (UTC-4).
+- La 3 acciones comparten el mismo cron en un solo workflow:
+  `0 10-23,0 * * *` → 6 AM … 8 PM (Venezuela), 15 ejecuciones/hora.
 - Si algo falla, haz clic en la ejecución para ver los logs y diagnosticar.
 
 ---
@@ -216,10 +215,10 @@ en corridas distintas.
 
 ### Workflow
 
-- Archivo: `.github/workflows/daily-podio.yml`
-- Corre **junto a los otros dos workflows, cada hora de 6:00 AM a 9:00 PM**
+- Archivo: `.github/workflows/scraper.yml`
+- Corre **junto a las otras dos acciones, cada hora de 6:00 AM a 8:00 PM**
   hora de Venezuela (UTC-4):
-  - `0 10-23,0-1 * * *` → 6 AM … 9 PM (Venezuela)
+  - `0 10-23,0 * * *` → 6 AM … 8 PM (Venezuela)
 - Usa los **mismos 4 secrets** ya configurados.
 
 ### Probar localmente
