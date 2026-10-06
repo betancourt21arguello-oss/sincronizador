@@ -21,7 +21,8 @@ const TARGET_CORREOS = [
   'asesor014@bypsolutionsbpo.com',
   'asesor015@bypsolutionsbpo.com',
   'asesor016@bypsolutionsbpo.com',
-  'asesor017@bypsolutionsbpo.com'
+  'asesor017@bypsolutionsbpo.com',
+  'asesor018@bypsolutionsbpo.com'
 ];
 const CORREOS = SOLO
   ? TARGET_CORREOS.filter((email) => email === SOLO || email.split('@')[0] === SOLO)
@@ -275,7 +276,43 @@ async function hacerExamen(page) {
   // En el resultado: esperar el enlace "Continuar a la firma" (aparece tras guardar)
   console.log('→ Esperando enlace "Continuar a la firma"...');
   const irFirma = page.locator('#ractions a.rbtn.go[href*="firma"]');
-  await irFirma.waitFor({ state: 'visible', timeout: 45000 });
+  for (let intento = 1; intento <= 3; intento++) {
+    const llego = await irFirma
+      .waitFor({ state: 'visible', timeout: 45000 })
+      .then(() => true)
+      .catch(() => false);
+    if (llego) break;
+
+    // No llegó: leer el estado real del bloque de resultado para el log.
+    const estado = await page.evaluate(() => {
+      const txt = (id) => {
+        const e = document.getElementById(id);
+        return e ? e.textContent.trim() : null;
+      };
+      return {
+        score: txt('rscore'),
+        title: txt('rtitle'),
+        text: txt('rtext'),
+        acciones: (document.getElementById('ractions') || {}).innerHTML || ''
+      };
+    }).catch(() => null);
+    console.log(`→ El enlace a firma no apareció (intento ${intento}). Estado: ${JSON.stringify(estado)}`);
+
+    // Si el guardado falló ("No pudimos guardar tu resultado..."), la página
+    // ofrece un botón "Reintentar" que vuelve a llamar a guardarAprobado().
+    const reintentarGuardar = page.locator('#reintentarGuardar');
+    if (await reintentarGuardar.isVisible().catch(() => false)) {
+      console.log('→ Pulsando "Reintentar" del guardado...');
+      await reintentarGuardar.click().catch(() => {});
+      continue;
+    }
+    // Si se reprobó, no hay enlace a firma: se relanza el quiz.
+    const reintentarExamen = page.locator('#retry');
+    if (await reintentarExamen.isVisible().catch(() => false)) {
+      throw new Error(`Examen reprobado (${estado && estado.score}); relanzar para reintentar.`);
+    }
+  }
+  await irFirma.waitFor({ state: 'visible', timeout: 10000 });
   await irFirma.click();
   await page.waitForURL(/firma\.html/, { timeout: 30000 });
   console.log('✓ En firma.html');
