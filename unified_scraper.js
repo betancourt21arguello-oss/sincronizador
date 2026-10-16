@@ -111,12 +111,12 @@ async function extraerRanking(page) {
         for (let i = 1; i < tds.length; i++) {
           const texto = limpiar(tds[i].textContent);
           if (!texto) continue;
-          if (/^\d+[.,]\d+\s*h$/i.test(texto) && !horasPorDia) horasPorDia = texto;
-          else if (/vez/i.test(texto) && !frenteAlResto) frenteAlResto = texto;
-          else if (/bajo|sobre|encima|debajo/i.test(texto) && !clasificacion) clasificacion = texto;
+          const mHoras = texto.match(/(\d+[.,]\d+)\s*h/i); if (mHoras && !horasPorDia) horasPorDia = mHoras[1] + ' h';
+          const mFrente = texto.match(/([\d.,]+\s*[×x]\s*la\s*mediana)/i); if (mFrente && !frenteAlResto) frenteAlResto = mFrente[1];
+          if (/bajo|sobre|encima|debajo/i.test(texto) && !clasificacion) clasificacion = texto;
         }
         const sparkline_titles = [];
-        tr.querySelectorAll('svg rect').forEach((rect) => { const title = rect.getAttribute('title') || rect.title; if (title) sparkline_titles.push(title); });
+        tr.querySelectorAll('svg rect').forEach((rect) => { const titleEl = rect.querySelector('title'); const title = rect.getAttribute('title') || rect.title || (titleEl ? titleEl.textContent : ''); if (title) sparkline_titles.push(title); });
         items.push({ nombre, horas_por_dia: horasPorDia, frente_al_resto: frenteAlResto, clasificacion: clasificacion, sparkline_titles });
       });
     }
@@ -130,7 +130,7 @@ async function extraerRanking(page) {
         let horasPorDia = ''; const mHoras = textoCompleto.match(/(\d+[.,]\d+)\s*h/i); if (mHoras) horasPorDia = mHoras[0];
         let frenteAlResto = ''; const mFrente = textoCompleto.match(/([\d.,]+\s*veces\s*la\s*mediana)/i); if (mFrente) frenteAlResto = mFrente[1];
         let clasificacion = ''; const mClas = textoCompleto.match(/(bajo\s*el\s*resto|sobre\s*el\s*resto|encima\s*del\s*resto|debajo\s*del\s*resto)/i); if (mClas) clasificacion = mClas[1];
-        const sparkline_titles = []; card.querySelectorAll('svg rect[title]').forEach((rect) => { const title = rect.getAttribute('title'); if (title) sparkline_titles.push(title); });
+        const sparkline_titles = []; card.querySelectorAll('svg rect').forEach((rect) => { const titleEl = rect.querySelector('title'); const title = rect.getAttribute('title') || rect.title || (titleEl ? titleEl.textContent : ''); if (title) sparkline_titles.push(title); });
         items.push({ nombre, horas_por_dia: horasPorDia, frente_al_resto: frenteAlResto, clasificacion, sparkline_titles });
       });
     }
@@ -278,6 +278,7 @@ async function abrirTab(page, tabId) {
 
 async function extraerCalidad(page) {
   return await page.evaluate(() => {
+    const MESES = { ene:1, feb:2, mar:3, abr:4, may:5, jun:6, jul:7, ago:8, sep:9, oct:10, nov:11, dic:12 };
     const limpiar = (t = '') => String(t ?? '').replace(/\s+/g, ' ').trim();
     const fichas = [];
     const articles = document.querySelectorAll('article.cq-ficha');
@@ -378,6 +379,9 @@ async function procesarRanking(page, hoy, anioReferencia) {
   console.log('📊 RANKING DE SU GENTE → daily_podio');
   console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
 
+  await page.waitForSelector('button[data-rankvista]', { timeout: 30000 }).catch(() => {});
+  await page.waitForTimeout(1500);
+
   const combinaciones = [
     { vista: 'directo', medida: 'prod', tabla: 'daily_podio', conflict: 'fecha,nombre' },
     { vista: 'directo', medida: 'apr', tabla: 'daily_podio', conflict: 'fecha,nombre' },
@@ -409,6 +413,9 @@ async function procesarComercios(page, hoy, anioReferencia) {
   console.log('\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
   console.log('🏢 GENTE DE SUS EMPRESAS → podio_comercios');
   console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
+
+  await page.waitForSelector('button[data-rankvista]', { timeout: 30000 }).catch(() => {});
+  await page.waitForTimeout(1500);
 
   const combinaciones = [
     { vista: 'empresa', medida: 'prod', tabla: 'podio_comercios', conflict: 'fecha,nombre,vista,medida' },
@@ -552,4 +559,5 @@ module.exports = {
   procesarCalidad,
   tomarSnapshot,
   upsertPorLotes,
+  extraerRanking,
 };
