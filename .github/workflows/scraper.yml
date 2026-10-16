@@ -1,82 +1,17 @@
-﻿name: Automatización Sincronizador (Hora Venezuela)
+name: Scraper Unificado EmpowerLink (Hora Venezuela)
 
 on:
-  # Corre cada hora junto a las otras tareas, entre las 6:00 AM y 8:00 PM
-  # hora de Venezuela (UTC-4).
-  #
-  # Fórmula de conversión:
-  #   6 AM VZ = 10:00 UTC
-  #   8 PM VZ = 00:00 UTC (día siguiente)
-  #
-  # Cron: 10-23 (6 AM - 11 PM UTC)  +  0 (0 AM UTC = 8 PM VZ)
-  # Resultado: 15 ejecuciones/hora, una única vez por hora, en cualquier
-  # momento del día.
+  # Corre cada hora entre las 6:00 AM y 8:00 PM hora de Venezuela (UTC-4).
+  # 6 AM VZ = 10:00 UTC ... 8 PM VZ = 00:00 UTC (día siguiente)
   schedule:
     - cron: '0 10-23,0 * * *'
   workflow_dispatch:
 
 jobs:
   scraper:
-    name: Scraper EmpowerLink
+    name: Scraper Unificado EmpowerLink
     runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout del repositorio
-        uses: actions/checkout@v4
-
-      - name: Configurar Node.js 22
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-
-      - name: Instalar dependencias
-        run: npm install
-
-      - name: Instalar navegador de Playwright
-        run: npx playwright install --with-deps chromium
-
-      - name: Ejecutar el scraper
-        env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
-          EMPOWER_EMAIL: ${{ secrets.EMPOWER_EMAIL }}
-          EMPOWER_PASS: ${{ secrets.EMPOWER_PASS }}
-        run: node index.js
-
-  # Snapshot diario de equipo_empowerlink → equipo_snapshot
-  # Este job se ejecuta junto al scraper cada hora (6 AM - 8 PM VZ) como parte
-  # del mismo workflow, por lo que siempre se ejecuta de forma sincronizada.
-  # Requiere la tabla equipo_snapshot creada por la migración 0003.
-  # Si pg_cron está habilitado en Supabase, este job es redundante pero no
-  # problemático (la función SQL es idempotente).
-  snapshot:
-    name: Snapshot de equipo
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout del repositorio
-        uses: actions/checkout@v4
-
-      - name: Configurar Node.js 22
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-
-      - name: Instalar dependencias
-        run: npm install
-
-      - name: Tomar snapshot de equipo_empowerlink
-        env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
-        run: node snapshot.js
-
-  daily-podio:
-    name: Scraper Daily Podio
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
 
     steps:
       - name: Checkout del repositorio
@@ -94,46 +29,14 @@ jobs:
       - name: Instalar navegador de Playwright
         run: npx playwright install --with-deps chromium
 
-      - name: Ejecutar scraper daily_podio
+      - name: Ejecutar scraper unificado
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
           EMPOWER_EMAIL: ${{ secrets.EMPOWER_EMAIL }}
           EMPOWER_PASS: ${{ secrets.EMPOWER_PASS }}
-        # podio_scraper.js reemplaza a daily_podio_rpc.js y a daily_podio.js.
-        #
-        # Lo que hace bien, y los dos anteriores no:
-        #   - Normaliza el nombre en la FRONTERA, asi que nadie queda partido en
-        #     dos filas por el distintivo de posicion ("6.Wendy…" vs "Wendy…").
-        #     Eso duplica a 81 personas y rompia todos los GROUP BY.
-        #   - Cubre el rango con varios tramos de 14 dias que se solapan 1 dia, y
-        #     cose las series por fecha. El sparkline del DOM solo tiene 14 dias
-        #     fijos, asi que nunca daba el mes completo.
-        #   - NUNCA escribe un dia futuro: la RPC devuelve 0 para dias que aun
-        #     no ocurren y sellarlos seria afirmar "no produjo" sobre un dia que
-        #     no paso.
-        #   - Verifica al final: relee lo escrito y lo contrasta contra la RPC.
-        #     Si no cuadra, el job falla en vez de dejar datos malos en silencio.
-        #
-        # --dias 45 da margen para que el QC de dias viejos se asiente: la
-        # corrida horaria reescribe la ventana y por eso corrige valores.
-        run: node podio_scraper.js --dias 45
-
-      - name: Calcular snapshots semanales
-        env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
-        # Recalcula las ultimas 6 semanas (domingo 20:01 -> domingo 20:00 VZ).
-        # Es idempotente: siempre recalcula desde daily_podio y pisa el snapshot.
-        #
-        # continue-on-error a proposito: este paso depende de la migracion 0009.
-        # Si falta, el job NO debe verse en rojo, porque rojo significa "el
-        # scrape fallo" y eso es lo que hay que vigilar. Las horas ya quedaron
-        # guardadas en el paso anterior; que falte el agregado semanal no las
-        # afecta.
-        continue-on-error: true
-        run: node podio_semanal.js --semanas 6
+        run: node unified_scraper.js
 
       - name: Resumir resultado
         if: always()
-        run: echo "daily-podio finalizado a las $(date -u +%H:%M:%S) UTC"
+        run: echo "Scraper unificado finalizado a las $(date -u +%H:%M:%S) UTC"
