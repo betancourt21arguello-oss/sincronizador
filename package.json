@@ -16,6 +16,7 @@
     "podio:reparar": "node reparar_podio.js",
     "podio:verificar": "node verificar_podio.js",
     "podio:verificar:rapido": "node verificar_podio.js --rapido",
+    "empowerlink:scraper": "node empowerlink_scraper.js",
     "migraciones": "node aplicar_migraciones.js",
     "test:podio": "node podio.test.js",
     "test:podio:semanal": "node podio_semanal.test.js",

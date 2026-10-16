@@ -513,6 +513,63 @@ function calcularAusentes(existentes = [], actuales = [], opciones = {}) {
   return { ausentes, bloqueado: false, motivo: '' };
 }
 
+/**
+ * Variante de `calcularAusentes` para la limpieza del scraper, con filas
+ * protegidas.
+ *
+ * Las filas que creo el formulario de apply (`origen = 'apply'`, o cualquier
+ * fila que ya tenga `payment_token`) NO son parte del roster del dashboard:
+ * son candidatos con datos de pago. Si la limpieza las borrara por no
+ * aparecer en el scrape, se perderia el Binance ID y el link ya repartido.
+ * Por eso se excluyen del borrado antes de calcular los ausentes.
+ *
+ * @param {Array<{nombre: string, origen?: string|null, payment_token?: string|null}>} existentesDB
+ *        filas tal cual salen de Supabase (nombre, origen, payment_token)
+ * @param {string[]} actuales nombres leidos del dashboard en esta corrida
+ * @param {{minimo?: number, ratio?: number}} opciones
+ * @returns {{ ausentes: string[], bloqueado: boolean, motivo: string }}
+ */
+function calcularAusentesProtegidos(existentesDB = [], actuales = [], opciones = {}) {
+  const minimo = opciones.minimo ?? MIN_FILAS_PARA_PURGAR;
+  const ratio = opciones.ratio ?? RATIO_MINIMO_PURGA;
+
+  const presentes = new Set((actuales || []).map((n) => limpiar(n).toLocaleLowerCase()));
+
+  // Protegidas: candidatos del apply y cualquier fila que ya tenga token de
+  // pago. Se comparan por nombre normalizado, igual que el resto.
+  const protegidos = new Set(
+    (existentesDB || [])
+      .filter((r) => r.origen === 'apply' || r.payment_token)
+      .map((r) => limpiar(r.nombre).toLocaleLowerCase())
+  );
+
+  const ausentes = (existentesDB || [])
+    .filter((r) => !presentes.has(limpiar(r.nombre).toLocaleLowerCase()))
+    .filter((r) => !protegidos.has(limpiar(r.nombre).toLocaleLowerCase()))
+    .map((r) => r.nombre);
+
+  if (ausentes.length === 0) return { ausentes: [], bloqueado: false, motivo: '' };
+
+  const existentesCount = (existentesDB || []).length;
+
+  if (presentes.size < minimo) {
+    return {
+      ausentes: [],
+      bloqueado: true,
+      motivo: `la corrida trajo ${presentes.size} nombre(s) (mínimo ${minimo})`
+    };
+  }
+  if (presentes.size < existentesCount * ratio) {
+    return {
+      ausentes: [],
+      bloqueado: true,
+      motivo: `la corrida trajo ${presentes.size} de ${existentesCount} nombre(s) (menos del ${Math.round(ratio * 100)}%)`
+    };
+  }
+
+  return { ausentes, bloqueado: false, motivo: '' };
+}
+
 module.exports = {
   CAMPOS,
   CAMPOS_BUZON,
@@ -536,5 +593,6 @@ module.exports = {
   separarFaltantes,
   unirFlags,
   ordenarFaltantes,
-  calcularAusentes
+  calcularAusentes,
+  calcularAusentesProtegidos
 };

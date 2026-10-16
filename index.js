@@ -10,7 +10,7 @@
 require('dotenv').config();
 const { createClient } = require('@supabase/supabase-js');
 const { chromium } = require('playwright');
-const { limpiar, prepararRegistros, prepararSupervisores, prepararBuzones, calcularFlag, calcularAusentes, nombresInactivos, ESTADO_INACTIVO } = require('./dedupe');
+const { limpiar, prepararRegistros, prepararSupervisores, prepararBuzones, calcularFlag, calcularAusentesProtegidos, nombresInactivos, ESTADO_INACTIVO } = require('./dedupe');
 const { tomarSnapshot } = require('./snapshot');
 const { leerBuzones } = require('./buzones');
 
@@ -565,15 +565,23 @@ async function scrape() {
     // (pocas filas), la limpieza se cancela sola para no vaciar la tabla.
     // El histórico de equipo_snapshot NO se toca: los snapshots ya guardados
     // quedan como están.
+    //
+    // ATENCION: las filas del formulario de apply (`origen = 'apply'`) y las
+    // que ya tienen `payment_token` se EXCLUYEN del borrado (ver
+    // `calcularAusentesProtegidos` en dedupe.js).  No vienen del dashboard,
+    // son candidatos con su Binance ID: borrarlas perderia el pago y el link
+    // que ya se repartio.  De ahi el `select('nombre, origen, payment_token')`.
     const { data: actualesDB, error: errorLectura } = await supabase
       .from(TABLA_DESTINO)
-      .select('nombre');
+      .select('nombre, origen, payment_token');
 
     if (errorLectura) {
       console.warn(`⚠️ No se pudo leer "${TABLA_DESTINO}" para la limpieza: ${errorLectura.message}`);
     } else {
-      const existentes = (actualesDB || []).map((r) => r.nombre);
-      const { ausentes, bloqueado, motivo } = calcularAusentes(existentes, filas.map((f) => f.nombre));
+      const { ausentes, bloqueado, motivo } = calcularAusentesProtegidos(
+        actualesDB || [],
+        filas.map((f) => f.nombre)
+      );
 
       if (bloqueado) {
         console.warn(`⚠️ Limpieza cancelada: ${motivo}. Revisa la corrida antes de borrar registros.`);

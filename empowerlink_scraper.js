@@ -1,0 +1,413 @@
+// =============================================================================
+// empowerlink_scraper.js — Scraper unificado para EmpowerLink BPO
+// =============================================================================
+require('dotenv').config();
+const { createClient } = require('@supabase/supabase-js');
+const { chromium } = require('playwright');
+const { hoyCaracas, normalizarNombre } = require('./podio_comun');
+
+const SUPABASE_URL = process.env.SUPABASE_URL || '';
+const SUPABASE_KEY = process.env.SUPABASE_KEY || '';
+const EMPOWER_URL = process.env.EMPOWER_URL || 'https://app.empowerlinkbpo.com/app';
+const EMPOWER_EMAIL = process.env.EMPOWER_EMAIL;
+const EMPOWER_PASS = process.env.EMPOWER_PASS;
+
+if (!SUPABASE_URL || !SUPABASE_KEY || !EMPOWER_EMAIL || !EMPOWER_PASS) {
+  console.error('? Faltan variables de entorno. Revisa el archivo .env');
+  process.exit(1);
+}
+
+const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
+const TAMANO_LOTE = 200;
+
+function hoyISO() { return hoyCaracas(); }
+
+async function cerrarCookies(page) {
+  const banner = page.locator('#el-ck-banner');
+  const visible = (await banner.count()) > 0 && (await banner.isVisible().catch(() => false));
+  if (!visible) return;
+  console.log('? Banner de cookies detectado, cerrándolo...');
+  const btnAceptar = page.locator('#ck1-ok, #ck1-ok button, button#ck1-ok').first();
+  if ((await btnAceptar.count()) > 0) {
+    await btnAceptar.click({ timeout: 5000 }).catch(() => {});
+  } else {
+    const btnFallback = banner.locator('button').first();
+    if ((await btnFallback.count()) > 0) {
+      await btnFallback.click({ timeout: 5000 }).catch(() => {});
+    }
+  }
+  await page.waitForFunction(() => { const b = document.querySelector('#el-ck-banner'); return !b || b.offsetParent === null || getComputedStyle(b).display === 'none'; }, { timeout: 10000 }).catch(() => {});
+}
+
+async function cerrarTutorial(page) {
+  const capa = page.locator('#tutCapa');
+  if ((await capa.count()) > 0 && (await capa.isVisible().catch(() => false))) {
+    console.log('? Tutorial del panel detectado, cerrándolo con "Saltar"...');
+    const btnSaltar = page.locator('#tutSalta');
+    if ((await btnSaltar.count()) > 0) { await btnSaltar.click({ timeout: 5000 }).catch(() => {}); await page.waitForTimeout(600); }
+  }
+  await page.evaluate(() => { let estilo = document.getElementById('epxTutOff'); if (!estilo) { estilo = document.createElement('style'); estilo.id = 'epxTutOff'; estilo.textContent = '.tut-velo,.tut-halo{pointer-events:none !important}#tutCapa{display:none !important}'; document.head.appendChild(estilo); } document.getElementById('tutCapa')?.remove(); }).catch(() => {});
+}
+
+async function login(page) {
+  console.log('? Navegando al dashboard...');
+  await page.goto(EMPOWER_URL, { waitUntil: 'domcontentloaded', timeout: 60000 });
+  await page.waitForTimeout(2500);
+  await cerrarCookies(page);
+  await page.waitForTimeout(1500);
+  const tienePassword = await page.locator('input[type="password"]').count();
+  if (tienePassword > 0) {
+    console.log('? Formulario de login detectado, iniciando sesión...');
+    const emailInput = page.locator('#email');
+    const passInput = page.locator('#password');
+    await emailInput.fill(EMPOWER_EMAIL);
+    await passInput.fill(EMPOWER_PASS);
+    const btn = page.locator('#btnLogin');
+    if ((await btn.count()) > 0) { await btn.click({ timeout: 10000 }); } else { await passInput.press('Enter'); }
+    await page.waitForSelector('div.epx-sect h3, #epxTabBtn-gente, table', { timeout: 60000 });
+    await cerrarTutorial(page);
+  } else {
+    await cerrarTutorial(page);
+    console.log('? Sesión ya activa, sin necesidad de login.');
+  }
+}
+
+async function esperarRanking(page) {
+  await page.waitForSelector('h3, .epx-card.epx-rank, table', { timeout: 30000 });
+  await page.waitForTimeout(1500);
+}
+
+async function extraerRanking(page) {
+  return await page.evaluate(() => {
+    const limpiar = (t = '') => String(t ?? '').replace(/\s+/g, ' ').trim();
+    const normalizarNombre = (nombre) => limpiar(nombre).replace(/^\d+\.\s*/, '');
+    const items = [];
+    const filas = document.querySelectorAll('table tbody tr');
+    if (filas.length > 0) {
+      filas.forEach((tr) => {
+        const tds = tr.querySelectorAll('td');
+        if (tds.length < 2) return;
+        const nombre = normalizarNombre(tds[0].textContent);
+        if (!nombre) return;
+        let horasPorDia = '', frenteAlResto = '', clasificacion = '';
+        for (let i = 1; i < tds.length; i++) {
+          const texto = limpiar(tds[i].textContent);
+          if (!texto) continue;
+          if (/^\d+[.,]\d+\s*h$/i.test(texto) && !horasPorDia) horasPorDia = texto;
+          else if (/vez/i.test(texto) && !frenteAlResto) frenteAlResto = texto;
+          else if (/bajo|sobre|encima|debajo/i.test(texto) && !clasificacion) clasificacion = texto;
+        }
+        const sparklineTitles = [];
+        tr.querySelectorAll('svg rect').forEach((rect) => { const title = rect.getAttribute('title') || rect.title; if (title) sparklineTitles.push(title); });
+        items.push({ nombre, horas_por_dia: horasPorDia, frente_al_resto: frenteAlResto, clasificacion: clasificacion, sparkline_titles: sparklineTitles });
+      });
+    }
+    if (items.length === 0) {
+      const cards = document.querySelectorAll('.epx-card.epx-rank');
+      cards.forEach((card) => {
+        const nombreEl = card.querySelector('.epx-rank-quien, .quien, [data-quien], b') || card;
+        const nombre = normalizarNombre(nombreEl.textContent);
+        if (!nombre) return;
+        const textoCompleto = limpiar(card.textContent);
+        let horasPorDia = ''; const mHoras = textoCompleto.match(/(\d+[.,]\d+)\s*h/i); if (mHoras) horasPorDia = mHoras[0];
+        let frenteAlResto = ''; const mFrente = textoCompleto.match(/([\d.,]+\s*veces\s*la\s*mediana)/i); if (mFrente) frenteAlResto = mFrente[1];
+        let clasificacion = ''; const mClas = textoCompleto.match(/(bajo\s*el\s*resto|sobre\s*el\s*resto|encima\s*del\s*resto|debajo\s*del\s*resto)/i); if (mClas) clasificacion = mClas[1];
+        const sparklineTitles = []; card.querySelectorAll('svg rect[title]').forEach((rect) => { const title = rect.getAttribute('title'); if (title) sparklineTitles.push(title); });
+        items.push({ nombre, horas_por_dia: horasPorDia, frente_al_resto: frenteAlResto, clasificacion: clasificacion, sparkline_titles: sparklineTitles });
+      });
+    }
+    return items;
+  });
+}
+
+const MESES = { ene:1, feb:2, mar:3, abr:4, may:5, jun:6, jul:7, ago:8, sep:9, oct:10, nov:11, dic:12 };
+
+function parsearRectTitle(title, anioReferencia) {
+  if (!title || typeof title !== 'string') return null;
+  const partes = title.split(':');
+  if (partes.length < 2) return null;
+  const fechaTexto = partes[0].trim();
+  const horasTexto = partes.slice(1).join(':').trim();
+  const matchFecha = fechaTexto.match(/(\d{1,2})\s+([a-záéíóúñ]+)/i);
+  if (!matchFecha) return null;
+  const dia = parseInt(matchFecha[1], 10);
+  const mesStr = matchFecha[2].toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').slice(0, 3);
+  const mes = MESES[mesStr];
+  if (!mes) return null;
+  const horasNumStr = horasTexto.replace(/[^\\d.,]/g, '').replace(',', '.');
+  const horas = parseFloat(horasNumStr) || 0.0;
+  return { fecha: `${anioReferencia}-${String(mes).padStart(2,'0')}-${String(dia).padStart(2,'0')}`, horas: Number(horas.toFixed(2)) };
+}
+
+function ajustarAnioVentana(fecha, hoy) {
+  if (!hoy || fecha <= hoy) return fecha;
+  const [anio, mes, dia] = fecha.split('-');
+  return `${Number(anio) - 1}-${mes}-${dia}`;
+}
+
+function prepararFilasRanking(items, vista, medida, anioReferencia, hoy) {
+  const filas = [];
+  const vistas = new Set();
+  for (const item of items) {
+    const nombre = normalizarNombre(item.nombre);
+    if (!nombre) continue;
+    const horasPorDia = (item.horas_por_dia || '').trim() || null;
+    const frenteAlResto = (item.frente_al_resto || '').trim() || null;
+    const clasificacion = (item.clasificacion || '').trim() || null;
+    const dias = [];
+    for (const title of (item.sparkline_titles || [])) {
+      const parsed = parsearRectTitle(title, anioReferencia);
+      if (!parsed) continue;
+      dias.push({ fecha: ajustarAnioVentana(parsed.fecha, hoy), horas: parsed.horas });
+    }
+    if (dias.length === 0) continue;
+    for (const dia of dias) {
+      const clave = `${dia.fecha}_${nombre.toLowerCase()}_${vista}_${medida}`;
+      if (vistas.has(clave)) continue;
+      vistas.add(clave);
+      filas.push({ fecha: dia.fecha, nombre, vista, medida, horas_del_dia: dia.horas, horas_por_dia: horasPorDia, frente_al_resto: frenteAlResto, clasificacion: clasificacion });
+    }
+  }
+  return filas;
+}
+
+async function upsertPorLotes(tabla, filas, conflictColumns) {
+  let escritos = 0, errores = 0;
+  for (let i = 0; i < filas.length; i += TAMANO_LOTE) {
+    const lote = filas.slice(i, i + TAMANO_LOTE);
+    const { error } = await supabase.from(tabla).upsert(lote, { onConflict: conflictColumns });
+    if (!error) { escritos += lote.length; continue; }
+    const numeroLote = Math.floor(i / TAMANO_LOTE) + 1;
+    console.warn(`?? Lote ${numeroLote} de "${tabla}" falló (${error.message}). Reintentando fila por fila...`);
+    for (const fila of lote) {
+      const { error: errorFila } = await supabase.from(tabla).upsert(fila, { onConflict: conflictColumns });
+      if (errorFila) { errores++; console.error(`   ? ${fila.nombre} (${fila.fecha}): ${errorFila.message}`); } else { escritos++; }
+    }
+  }
+  if (errores > 0) console.warn(`?? ${errores} registro(s) de "${tabla}" no se pudieron escribir.`);
+  return { escritos, errores };
+}
+async function extraerCalidad(page) {
+  return await page.evaluate(() => {
+    const limpiar = (t = '') => String(t ?? '').replace(/\s+/g, ' ').trim();
+    const fichas = [];
+    const articles = document.querySelectorAll('article.cq-ficha');
+    articles.forEach((article) => {
+      const dataId = article.getAttribute('data-cqp') || '';
+      if (!dataId) return;
+      const nomEl = article.querySelector('.cq-f-nom');
+      const nombre = limpiar(nomEl ? nomEl.textContent : '');
+      const categoriaParts = [];
+      article.querySelectorAll('.cq-pill, .cq-marca').forEach((p) => { const txt = limpiar(p.textContent); if (txt) categoriaParts.push(txt); });
+      const categoria = categoriaParts.join(' · ');
+      const ctxEl = article.querySelector('.cq-f-ctx .cq-sep-i');
+      const contexto = limpiar(ctxEl ? ctxEl.textContent : '');
+      let avisosNumero = null, avisosLimite = null, avisoExpira = null;
+      const avisoTextoEl = article.querySelector('.cq-med-t');
+      if (avisoTextoEl) {
+        const avisoTexto = limpiar(avisoTextoEl.textContent);
+        const m = avisoTexto.match(/Aviso\s*(\d+)\s*de\s*(\d+)/i);
+        if (m) { avisosNumero = parseInt(m[1], 10); avisosLimite = parseInt(m[2], 10); }
+        const mExp = avisoTexto.match(/(\d{1,2}\s+[a-záéíóúñ]+\s+\d{4})/i);
+        if (mExp) {
+          const pf = mExp[1].match(/(\d{1,2})\s+([a-záéíóúñ]+)\s+(\d{4})/i);
+          if (pf) {
+            const dia = parseInt(pf[1], 10);
+            const ms = pf[2].toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').slice(0, 3);
+            const mes = MESES[ms];
+            const anio = parseInt(pf[3], 10);
+            if (mes) avisoExpira = `${String(anio).padStart(4,'0')}-${String(mes).padStart(2,'0')}-${String(dia).padStart(2,'0')}`;
+          }
+        }
+      }
+      let avisoCliente = null;
+      const qEl = article.querySelector('.cq-decir .k .q, .cq-decir q');
+      if (qEl) avisoCliente = limpiar(qEl.textContent);
+      const detalleEl = article.querySelector('.cq-decir-mas');
+      const detalleMejora = limpiar(detalleEl ? detalleEl.textContent : '') || null;
+      let tendencia = null;
+      const empeoraEl = article.querySelector('.cq-marca.empeorando, .empeorando');
+      if (empeoraEl) { const txt = limpiar(empeoraEl.textContent); if (/empeor/i.test(txt)) tendencia = 'empeorando'; }
+      fichas.push({ data_id: dataId, nombre, categoria, avisos_numero: avisosNumero, avisos_limite: avisosLimite, aviso_expira: avisoExpira, aviso_cliente: avisoCliente, detalle_mejora: detalleMejora, tendencia, contexto, html_crudo: article.outerHTML || '' });
+    });
+    return fichas;
+  });
+}
+
+async function extraerEquipo(page) {
+  return await page.evaluate(() => {
+    const limpiar = (t = '') => String(t ?? '').replace(/\s+/g, ' ').trim();
+    const equipo = [];
+    const tablas = document.querySelectorAll('table');
+    let tablaEquipo = null, headersEquipo = [];
+    for (const tabla of tablas) {
+      if (tabla.offsetParent === null) continue;
+      const thead = tabla.querySelector('thead');
+      if (!thead) continue;
+      const headers = Array.from(thead.querySelectorAll('th')).map(th => limpiar(th.textContent).toLowerCase());
+      if (headers.includes('nombre') && headers.includes('fuente') && headers.some(h => h.includes('falta'))) { tablaEquipo = tabla; headersEquipo = headers; break; }
+    }
+    if (!tablaEquipo) return equipo;
+    const indiceColumna = (...alias) => {
+      for (const nombre of alias) { const e = headersEquipo.findIndex(h => h === nombre); if (e !== -1) return e; }
+      for (const nombre of alias) { const p = headersEquipo.findIndex(h => h.includes(nombre)); if (p !== -1) return p; }
+      return -1;
+    };
+    const col = { nombre: indiceColumna('nombre'), fuente: indiceColumna('fuente'), horasAprobadas: indiceColumna('horas aprobadas','aprobadas'), enEsperaQc: indiceColumna('en espera del qc','en espera de qc','espera del qc','espera de qc','qc'), noAprobadas: indiceColumna('no aprobadas','rechazadas'), falta: indiceColumna('qué le falta','que le falta','falta'), supervisor: indiceColumna('supervisor') };
+    tablaEquipo.querySelectorAll('tbody tr').forEach((tr) => {
+      const tds = tr.querySelectorAll('td');
+      if (tds.length < headersEquipo.length) return;
+      const nombre = limpiar(tds[col.nombre]?.textContent);
+      if (!nombre) return;
+      const fuente = limpiar(tds[col.fuente]?.textContent);
+      const horasAprobadas = limpiar(tds[col.horasAprobadas]?.textContent) || '0';
+      const enEsperaQc = limpiar(tds[col.enEsperaQc]?.textContent) || '0';
+      const noAprobadas = limpiar(tds[col.noAprobadas]?.textContent) || '0';
+      const supervisor = col.supervisor >= 0 ? limpiar(tds[col.supervisor]?.textContent) : null;
+      const celdaFalta = col.falta >= 0 ? tds[col.falta] : null;
+      const faltas = celdaFalta ? Array.from(celdaFalta.querySelectorAll('span.epx-falta')).map(s => limpiar(s.textContent)).filter(Boolean) : [];
+      const alDia = !!celdaFalta?.querySelector('span.epx-ok');
+      equipo.push({ nombre, fuente, horas_aprobadas: horasAprobadas, en_espera_qc: enEsperaQc, no_aprobadas: noAprobadas, supervisor: supervisor || null, faltas, al_dia: alDia });
+    });
+    return equipo;
+  });
+}
+async function clickRankingButton(page, selector) {
+  const btn = page.locator(selector);
+  const count = await btn.count();
+  if (count === 0) throw new Error(`No se encontró el botón ${selector}`);
+  const ariaPressed = await btn.getAttribute('aria-pressed');
+  const className = await btn.getAttribute('class') || '';
+  const yaActivo = ariaPressed === 'true' || className.includes('on');
+  if (!yaActivo) {
+    console.log(`? Haciendo clic en ${selector}...`);
+    await btn.click({ timeout: 10000 });
+    await esperarRanking(page);
+  } else {
+    console.log(`? ${selector} ya está activo.`);
+    await esperarRanking(page);
+  }
+}
+
+async function abrirTab(page, tabId) {
+  const tab = page.locator(`#${tabId}`);
+  const count = await tab.count();
+  if (count === 0) { console.warn(`?? No se encontró la pestaña #${tabId}`); return false; }
+  const ariaSelected = await tab.getAttribute('aria-selected');
+  if (ariaSelected !== 'true') {
+    console.log(`? Abriendo pestaña #${tabId}...`);
+    await cerrarTutorial(page);
+    await tab.click({ timeout: 10000 });
+    await page.waitForTimeout(1500);
+  } else {
+    console.log(`? Pestaña #${tabId} ya está activa.`);
+  }
+  return true;
+}
+
+async function actualizarEquipo(supabase, filasEquipo) {
+  if (filasEquipo.length === 0) { console.log('?? No hay filas de equipo para escribir.'); return { escritos: 0, errores: 0, cambiosSupervisor: 0 }; }
+  const vistas = new Set();
+  const unicas = [];
+  for (const f of filasEquipo) { const clave = f.nombre.toLowerCase(); if (vistas.has(clave)) continue; vistas.add(clave); unicas.push(f); }
+  console.log(`? Escribiendo ${unicas.length} registros en "equipo_empowerlink" (match por nombre)...`);
+  const { data: existentesDB, error: errorLectura } = await supabase.from('equipo_empowerlink').select('nombre, supervisor');
+  let cambiosSupervisor = 0;
+  const supervisorAnterior = new Map();
+  if (!errorLectura && existentesDB) { for (const r of existentesDB) { supervisorAnterior.set(r.nombre.toLowerCase(), r.supervisor); } }
+  const { escritos, errores } = await upsertPorLotes('equipo_empowerlink', unicas, 'nombre');
+  const SIN_SUPERVISOR = 'sin supervisor';
+  for (const f of unicas) {
+    const supPrev = supervisorAnterior.get(f.nombre.toLowerCase());
+    const supNuevo = (f.supervisor || '').toLowerCase();
+    if (supPrev && supPrev.toLowerCase() !== SIN_SUPERVISOR && supNuevo === SIN_SUPERVISOR) {
+      cambiosSupervisor++;
+      console.warn(`   ?? Supervisor cambió a "Sin supervisor": ${f.nombre} (era "${supPrev}")`);
+    }
+  }
+  return { escritos, errores, cambiosSupervisor };
+}
+async function run() {
+  console.log('?? Iniciando scraper unificado de EmpowerLink...');
+  const hoy = hoyISO();
+  const anioReferencia = new Date().getFullYear();
+  console.log(`?? Fecha de referencia (Caracas): ${hoy}`);
+
+  const browser = await chromium.launch({ headless: true });
+  const page = await browser.newPage();
+
+  try {
+    await login(page);
+
+    console.log('\n??????????????????????????????????????');
+    console.log('?? RANKING DE SU GENTE — Sus horas');
+    console.log('??????????????????????????????????????');
+
+    const combinaciones = [
+      { vista: 'directo', medida: 'prod', tabla: 'daily_podio', conflict: 'fecha,nombre' },
+      { vista: 'directo', medida: 'apr', tabla: 'daily_podio', conflict: 'fecha,nombre' },
+      { vista: 'empresa', medida: 'prod', tabla: 'podio_comercios', conflict: 'fecha,nombre,vista,medida' },
+      { vista: 'empresa', medida: 'apr', tabla: 'podio_comercios', conflict: 'fecha,nombre,vista,medida' },
+    ];
+
+    for (const comb of combinaciones) {
+      console.log(`\n? Vista: ${comb.vista} | Medida: ${comb.medida} ? Tabla: ${comb.tabla}`);
+      await clickRankingButton(page, `button[data-rankvista="${comb.vista}"]`);
+      await clickRankingButton(page, `button[data-rankmedida="${comb.medida}"]`);
+      const items = await extraerRanking(page);
+      console.log(`   Personas encontradas: ${items.length}`);
+      if (items.length === 0) { console.warn(`   ?? No se encontraron personas para ${comb.vista}/${comb.medida}.`); continue; }
+      const filas = prepararFilasRanking(items, comb.vista, comb.medida, anioReferencia, hoy);
+      console.log(`   Filas diarias a escribir: ${filas.length}`);
+      if (filas.length === 0) { console.warn(`   ?? No se generaron filas válidas para ${comb.vista}/${comb.medida}.`); continue; }
+      const resultado = await upsertPorLotes(comb.tabla, filas, comb.conflict);
+      console.log(`   ? ${resultado.escritas} escritas | ${resultado.errores} con error en "${comb.tabla}"`);
+    }
+
+    console.log('\n??????????????????????????????????????');
+    console.log('?? CALIDAD — pestaña "Calidad de su gente"');
+    console.log('??????????????????????????????????????');
+
+    const calidadAbierta = await abrirTab(page, 'epxTabBtn-calidad');
+    if (calidadAbierta) {
+      const fichas = await extraerCalidad(page);
+      console.log(`   Fichas de calidad encontradas: ${fichas.length}`);
+      if (fichas.length > 0) {
+        const { escritos, errores } = await upsertPorLotes('empowerlink_calidad', fichas, 'data_id');
+        console.log(`   ? ${escritos} escritas | ${errores} con error en "empowerlink_calidad"`);
+      }
+    }
+
+    console.log('\n??????????????????????????????????????');
+    console.log('?? SU GENTE — "Su equipo"');
+    console.log('??????????????????????????????????????');
+
+    const genteAbierta = await abrirTab(page, 'epxTabBtn-gente');
+    if (genteAbierta) {
+      const filasEquipo = await extraerEquipo(page);
+      console.log(`   Miembros del equipo encontrados: ${filasEquipo.length}`);
+      const resultado = await actualizarEquipo(supabase, filasEquipo);
+      console.log(`   ? ${resultado.escritas} escritas | ${resultado.errores} con error en "equipo_empowerlink"`);
+      if (resultado.cambiosSupervisor > 0) {
+        console.warn(`   ?? ${resultado.cambiosSupervisor} supervisor(es) cambiaron a "Sin supervisor".`);
+      }
+    }
+
+    console.log('\n? Scraper unificado completado.');
+  } catch (error) {
+    console.error('? Error fatal durante el scraping:', error.message);
+    process.exit(1);
+  } finally {
+    await browser.close();
+  }
+}
+
+if (require.main === module) {
+  run().catch((e) => { console.error('ERROR:', e.message); process.exit(1); });
+}
+
+module.exports = {
+  run, login, cerrarCookies, cerrarTutorial, extraerRanking, prepararFilasRanking,
+  extraerCalidad, extraerEquipo, actualizarEquipo, abrirTab, clickRankingButton,
+  upsertPorLotes,
+};
