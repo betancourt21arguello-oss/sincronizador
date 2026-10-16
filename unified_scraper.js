@@ -16,7 +16,10 @@ if (!SUPABASE_URL || !SUPABASE_KEY || !EMPOWER_EMAIL || !EMPOWER_PASS) {
   process.exit(1);
 }
 
-const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
+const supabaseOptions = (typeof WebSocket === 'undefined')
+  ? { realtime: { transport: function WebSocket() {} } }
+  : {};
+const supabase = createClient(SUPABASE_URL, SUPABASE_KEY, supabaseOptions);
 const TAMANO_LOTE = 200;
 
 const MESES = { ene:1, feb:2, mar:3, abr:4, may:5, jun:6, jul:7, ago:8, sep:9, oct:10, nov:11, dic:12 };
@@ -61,6 +64,14 @@ async function login(page) {
   const tienePassword = await page.locator('input[type="password"]').count();
   if (tienePassword > 0) {
     console.log('→ Formulario de login detectado, iniciando sesión...');
+    const emailInput = page.locator('#email');
+    const passInput = page.locator('#password');
+    await emailInput.fill(EMPOWER_EMAIL);
+    await passInput.fill(EMPOWER_PASS);
+    const btn = page.locator('#btnLogin');
+    if ((await btn.count()) > 0) { await btn.click({ timeout: 10000 }); } else { await passInput.press('Enter'); }
+    await page.waitForSelector('div.epx-sect h3, #epxTabBtn-gente, table', { timeout: 60000 });
+    await cerrarTutorial(page);
   } else {
     await cerrarTutorial(page);
     console.log('→ Sesión ya activa.');
@@ -104,9 +115,9 @@ async function extraerRanking(page) {
           else if (/vez/i.test(texto) && !frenteAlResto) frenteAlResto = texto;
           else if (/bajo|sobre|encima|debajo/i.test(texto) && !clasificacion) clasificacion = texto;
         }
-        const sparklineTitles = [];
-        tr.querySelectorAll('svg rect').forEach((rect) => { const title = rect.getAttribute('title') || rect.title; if (title) sparklineTitles.push(title); });
-        items.push({ nombre, horas_por_dia: horasPorDia, frente_al_resto: frenteAlResto, clasificacion: clasificacion, sparkline_titles: sparklineTitles });
+        const sparkline_titles = [];
+        tr.querySelectorAll('svg rect').forEach((rect) => { const title = rect.getAttribute('title') || rect.title; if (title) sparkline_titles.push(title); });
+        items.push({ nombre, horas_por_dia: horasPorDia, frente_al_resto: frenteAlResto, clasificacion: clasificacion, sparkline_titles });
       });
     }
     if (items.length === 0) {
@@ -119,8 +130,8 @@ async function extraerRanking(page) {
         let horasPorDia = ''; const mHoras = textoCompleto.match(/(\d+[.,]\d+)\s*h/i); if (mHoras) horasPorDia = mHoras[0];
         let frenteAlResto = ''; const mFrente = textoCompleto.match(/([\d.,]+\s*veces\s*la\s*mediana)/i); if (mFrente) frenteAlResto = mFrente[1];
         let clasificacion = ''; const mClas = textoCompleto.match(/(bajo\s*el\s*resto|sobre\s*el\s*resto|encima\s*del\s*resto|debajo\s*del\s*resto)/i); if (mClas) clasificacion = mClas[1];
-        const sparklineTitles = []; card.querySelectorAll('svg rect[title]').forEach((rect) => { const title = rect.getAttribute('title'); if (title) sparklineTitles.push(title); });
-        items.push({ nombre, horas_por_dia: horasPorDia, frente_al_resto: frenteAlResto, clasificacion: clasificacion, sparkline_titles: sparklineTitles });
+        const sparkline_titles = []; card.querySelectorAll('svg rect[title]').forEach((rect) => { const title = rect.getAttribute('title'); if (title) sparkline_titles.push(title); });
+        items.push({ nombre, horas_por_dia: horasPorDia, frente_al_resto: frenteAlResto, clasificacion, sparkline_titles });
       });
     }
     return items;
@@ -156,13 +167,13 @@ function prepararFilasRanking(items, vista, medida, anioReferencia, hoy) {
   const filas = [];
   const vistas = new Set();
   for (const item of items) {
-    const nombre = item.nombre.replace(/^\d+\.\s*/, '').trim();
+    const nombre = (item.nombre || '').replace(/^\d+\.\s*/, '').trim();
     if (!nombre) continue;
     const horasPorDia = (item.horas_por_dia || '').trim() || null;
     const frenteAlResto = (item.frente_al_resto || '').trim() || null;
     const clasificacion = (item.clasificacion || '').trim() || null;
     const dias = [];
-    for (const title of (item.sparkline_titles || [])) {
+    for (const title of (item.sparkline_titles || item.sparkline_titles || [])) {
       const parsed = parsearRectTitle(title, anioReferencia);
       if (!parsed) continue;
       dias.push({ fecha: ajustarAnioVentana(parsed.fecha, hoy), horas: parsed.horas });
@@ -172,7 +183,7 @@ function prepararFilasRanking(items, vista, medida, anioReferencia, hoy) {
       const clave = `${dia.fecha}_${nombre.toLowerCase()}_${vista}_${medida}`;
       if (vistas.has(clave)) continue;
       vistas.add(clave);
-      filas.push({ fecha: dia.fecha, nombre, vista, medida, horas_del_dia: dia.horas, horas_por_dia: horasPorDia, frente_al_resto: frenteAlResto, clasificacion: clasificacion });
+      filas.push({ fecha: dia.fecha, nombre, vista, medida, horas_del_dia: dia.horas, horas_por_dia: horasPorDia, frente_al_resto: frenteAlResto, clasificacion });
     }
   }
   return filas;
@@ -246,51 +257,7 @@ async function extraerEquipo(page) {
       equipo.push({ nombre, fuente, horas_aprobadas: horasAprobadas, en_espera_qc: enEsperaQc, no_aprobadas: noAprobadas, supervisor: supervisor || null, faltas, al_dia: alDia });
     });
     return equipo;
-    return equipo;
   });
-}
-
-async function procesarEquipo(page) {
-  console.log('\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
-  console.log('👥 EQUIPO / SU EQUIPO → equipo_empowerlink');
-  console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
-
-  const genteAbierta = await abrirTab(page, 'epxTabBtn-gente');
-  if (!genteAbierta) {
-    console.warn('⚠️ No se pudo abrir la pestaña "Su gente". Saltando equipo.');
-    return { escritos: 0, errores: 0, cambiosSupervisor: 0 };
-  }
-
-  const filasEquipo = await extraerEquipo(page);
-  console.log(`   Miembros del equipo encontrados: ${filasEquipo.length}`);
-  if (filasEquipo.length === 0) {
-    console.warn('⚠️ No hay filas de equipo para escribir.');
-    return { escritos: 0, errores: 0, cambiosSupervisor: 0 };
-  }
-
-  const vistas = new Set();
-  const unicas = [];
-  for (const f of filasEquipo) {
-    const clave = f.nombre.toLowerCase();
-    if (vistas.has(clave)) continue;
-    vistas.add(clave);
-    unicas.push(f);
-  }
-
-  console.log(`→ Escribiendo ${unicas.length} registros en "equipo_empowerlink" (match por nombre)...`);
-  const { data: existentesDB, error: errorLectura } = await supabase.from('equipo_empowerlink').select('nombre, supervisor');
-  let cambiosSupervisor = 0;
-  const supervisorAnterior = new Map();
-  if (!errorLectura && existentesDB) {
-    for (const r of existentesDB) { supervisorAnterior.set(r.nombre.toLowerCase(), r.supervisor); }
-  }
-
-  const { escritos, errores } = await upsertPorLotes('equipo_empowerlink', unicas, 'nombre');
-
-  const SIN_SUPERVISOR = 'sin supervisor';
-  for (const f of unicas) {
-    const supPrev = supervisorAnterior.get(f.nombre.toLowerCase());
-  return { escritos, errores, cambiosSupervisor };
 }
 
 async function abrirTab(page, tabId) {
@@ -355,6 +322,47 @@ async function extraerCalidad(page) {
     return fichas;
   });
 }
+
+async function procesarEquipo(page) {
+  console.log('\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
+  console.log('👥 EQUIPO / SU EQUIPO → equipo_empowerlink');
+  console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
+
+  const genteAbierta = await abrirTab(page, 'epxTabBtn-gente');
+  if (!genteAbierta) {
+    console.warn('⚠️ No se pudo abrir la pestaña "Su gente". Saltando equipo.');
+    return { escritos: 0, errores: 0, cambiosSupervisor: 0 };
+  }
+
+  const filasEquipo = await extraerEquipo(page);
+  console.log(`   Miembros del equipo encontrados: ${filasEquipo.length}`);
+  if (filasEquipo.length === 0) {
+    console.warn('⚠️ No hay filas de equipo para escribir.');
+    return { escritos: 0, errores: 0, cambiosSupervisor: 0 };
+  }
+
+  const vistas = new Set();
+  const unicas = [];
+  for (const f of filasEquipo) {
+    const clave = f.nombre.toLowerCase();
+    if (vistas.has(clave)) continue;
+    vistas.add(clave);
+    unicas.push(f);
+  }
+
+  console.log(`→ Escribiendo ${unicas.length} registros en "equipo_empowerlink" (match por nombre)...`);
+  const { data: existentesDB, error: errorLectura } = await supabase.from('equipo_empowerlink').select('nombre, supervisor');
+  let cambiosSupervisor = 0;
+  const supervisorAnterior = new Map();
+  if (!errorLectura && existentesDB) {
+    for (const r of existentesDB) { supervisorAnterior.set(r.nombre.toLowerCase(), r.supervisor); }
+  }
+
+  const { escritos, errores } = await upsertPorLotes('equipo_empowerlink', unicas, 'nombre');
+
+  const SIN_SUPERVISOR = 'sin supervisor';
+  for (const f of unicas) {
+    const supPrev = supervisorAnterior.get(f.nombre.toLowerCase());
     const supNuevo = (f.supervisor || '').toLowerCase();
     if (supPrev && supPrev.toLowerCase() !== SIN_SUPERVISOR && supNuevo === SIN_SUPERVISOR) {
       cambiosSupervisor++;
@@ -363,30 +371,6 @@ async function extraerCalidad(page) {
   }
 
   return { escritos, errores, cambiosSupervisor };
-async function clickRankingButton(page, selector) {
-  const btn = page.locator(selector);
-  const count = await btn.count();
-  if (count === 0) throw new Error(`No se encontró el botón ${selector}`);
-  const ariaPressed = await btn.getAttribute('aria-pressed');
-  const className = await btn.getAttribute('class') || '';
-  const yaActivo = ariaPressed === 'true' || className.includes('on');
-  if (!yaActivo) {
-    console.log(`→ Haciendo clic en ${selector}...`);
-    await btn.click({ timeout: 10000 });
-    await esperarRanking(page);
-  } else {
-    console.log(`→ ${selector} ya está activo.`);
-    await esperarRanking(page);
-  }
-}
-async function clickRankingButton(page, selector) {
-  const btn = page.locator(selector);
-  const count = await btn.count();
-  if (count === 0) throw new Error(`No se encontró el botón ${selector}`);
-  const ariaPressed = await btn.getAttribute('aria-pressed');
-  const className = await btn.getAttribute('class') || '';
-  const yaActivo = ariaPressed === 'true' || className.includes('on');
-  return resultado;
 }
 
 async function procesarRanking(page, hoy, anioReferencia) {
@@ -409,11 +393,9 @@ async function procesarRanking(page, hoy, anioReferencia) {
     const items = await extraerRanking(page);
     console.log(`   Personas encontradas: ${items.length}`);
     if (items.length === 0) { console.warn(`   ⚠️ No se encontraron personas para ${comb.vista}/${comb.medida}.`); continue; }
-
     const filas = prepararFilasRanking(items, comb.vista, comb.medida, anioReferencia, hoy);
     console.log(`   Filas diarias a escribir: ${filas.length}`);
     if (filas.length === 0) { console.warn(`   ⚠️ No se generaron filas válidas.`); continue; }
-
     const resultado = await upsertPorLotes(comb.tabla, filas, comb.conflict);
     totalEscritas += resultado.escritas;
     totalErrores += resultado.errores;
@@ -443,11 +425,9 @@ async function procesarComercios(page, hoy, anioReferencia) {
     const items = await extraerRanking(page);
     console.log(`   Personas encontradas: ${items.length}`);
     if (items.length === 0) { console.warn(`   ⚠️ No se encontraron personas para ${comb.vista}/${comb.medida}.`); continue; }
-
     const filas = prepararFilasRanking(items, comb.vista, comb.medida, anioReferencia, hoy);
     console.log(`   Filas diarias a escribir: ${filas.length}`);
     if (filas.length === 0) { console.warn(`   ⚠️ No se generaron filas válidas.`); continue; }
-
     const resultado = await upsertPorLotes(comb.tabla, filas, comb.conflict);
     totalEscritas += resultado.escritas;
     totalErrores += resultado.errores;
@@ -487,7 +467,7 @@ async function tomarSnapshot() {
   const hoy = hoyCaracas();
   const { data: filas, error } = await supabase
     .from('equipo_empowerlink')
-    .select('nombre, horas_aprobadas, no_aprobadas, supervisor, estado');
+    .select('nombre, horas_aprobadas, en_espera_qc, no_aprobadas, supervisor, flag');
 
   if (error) {
     console.warn(`⚠️ No se pudo leer equipo_empowerlink para snapshot: ${error.message}`);
@@ -503,9 +483,10 @@ async function tomarSnapshot() {
     fecha: hoy,
     nombre: f.nombre,
     horas_aprobadas: f.horas_aprobadas,
+    en_espera_qc: f.en_espera_qc,
     no_aprobadas: f.no_aprobadas,
     supervisor: f.supervisor,
-    estado: f.estado,
+    estado: f.flag,
   }));
 
   const resultado = await upsertPorLotes('equipo_snapshot', snapshotFilas, 'fecha,nombre');
@@ -526,10 +507,10 @@ async function run() {
   try {
     await login(page);
 
-    resumen.equipo = await procesarEquipo(page);
     resumen.ranking = await procesarRanking(page, hoy, anioReferencia);
     resumen.comercios = await procesarComercios(page, hoy, anioReferencia);
     resumen.calidad = await procesarCalidad(page);
+    resumen.equipo = await procesarEquipo(page);
     resumen.snapshot = await tomarSnapshot();
 
     console.log('\n╔═══════════════════════════════════════════╗');
@@ -543,7 +524,6 @@ async function run() {
     console.log(`║ Snapshot:         ${(resumen.snapshot.escritas ?? 0).toString().padEnd(10)} escritas | ${(resumen.snapshot.errores ?? 0).toString().padStart(3)} errores ║`);
     console.log('╚═══════════════════════════════════════════╝');
     console.log('\n✅ Scraper unificado completado.');
-
   } catch (error) {
     console.error('❌ Error fatal durante el scraping:', error.message);
     process.exit(1);
