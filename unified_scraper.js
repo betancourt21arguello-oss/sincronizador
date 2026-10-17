@@ -299,11 +299,16 @@ async function extraerEquipo(page) {
           const selectEl = celdaSup?.querySelector('select');
           let supervisor = '';
           if (selectEl) {
-            const opt = selectEl.options[selectEl.selectedIndex];
-            supervisor = opt ? opt.text : selectEl.value;
+            const idx = selectEl.selectedIndex;
+            if (idx >= 0 && idx < selectEl.options.length) {
+              supervisor = selectEl.options[idx].text || selectEl.value || '';
+            } else {
+              supervisor = selectEl.value || '';
+            }
           } else {
             supervisor = limpiar(celdaSup?.textContent) || '';
           }
+          supervisor = limpiar(supervisor);
           supMap.set(nombre.toLowerCase(), supervisor);
         });
       }
@@ -417,6 +422,18 @@ async function procesarEquipo(page) {
     unicas.push(f);
   }
 
+  // Obtener mapeo de supervisores: nombre del supervisor -> id (uuid) de recruiters.
+  // Se usa para rellenar suppervisot_id en equipo_empowerlink (el trigger de la BD
+  // intenta NEW.supervisor::uuid y falla con nombres de texto, dejando todo NULL).
+  const { data: recruiters } = await supabase.from('recruiters').select('id, full_name');
+  const supMap = new Map();
+  (recruiters || []).forEach(r => { if (r.full_name) supMap.set(r.full_name.trim(), r.id); });
+
+  // Rellenar suppervisot_id en cada fila antes del upsert.
+  unicas.forEach(f => {
+    if (f.supervisor) f.suppervisot_id = supMap.get(f.supervisor) || null;
+  });
+
   // Upsert: insertar nuevos y actualizar supervisor (y demás campos) de existentes.
   // La PK es `nombre`, por eso onConflict apunta a ella.
   let escritos = 0, errores = 0;
@@ -428,6 +445,27 @@ async function procesarEquipo(page) {
     errores = unicas.length;
     console.warn(`⚠️ Error upserteando en equipo_empowerlink: ${error.message}`);
   }
+
+  // El trigger trg_sync_equipo_empowerlink_suppervisot_id hace
+  // NEW.suppervisot_id := NEW.supervisor::uuid en cada INSERT, lo que falla con
+  // nombres y deja suppervisot_id NULL en las filas recién insertadas. Corrige
+  // las filas que lo queden NULL usando el mismo mapeo de recruiters.
+  const { data: filasNull } = await supabase
+    .from('equipo_empowerlink')
+    .select('nombre, supervisor')
+    .is('suppervisot_id', null);
+  let corregidas = 0;
+  for (const f of filasNull || []) {
+    const sid = supMap.get(f.supervisor) || null;
+    if (sid) {
+      const { error: updErr } = await supabase
+        .from('equipo_empowerlink')
+        .update({ suppervisot_id: sid })
+        .eq('nombre', f.nombre);
+      if (!updErr) corregidas++;
+    }
+  }
+  if (corregidas > 0) console.log(`   ↳ suppervisot_id corregido en ${corregidas} fila(s)`);
 
   // ── Escribir rechazadas diarias en daily_podio ──
   const hoy = hoyCaracas();
