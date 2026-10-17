@@ -195,7 +195,7 @@ function ajustarAnioVentana(fecha, hoy) {
   return `${Number(anio) - 1}-${mes}-${dia}`;
 }
 
-function prepararFilasRanking(items, vista, medida, anioReferencia, hoy) {
+function prepararFilasRanking(items, vista, medida, anioReferencia, hoy, columnaHoras = 'horas_del_dia') {
   const filas = [];
   const vistas = new Set();
   for (const item of items) {
@@ -220,7 +220,9 @@ function prepararFilasRanking(items, vista, medida, anioReferencia, hoy) {
       const clave = `${dia.fecha}_${nombre.toLowerCase()}_${vista}_${medida}`;
       if (vistas.has(clave)) continue;
       vistas.add(clave);
-      filas.push({ fecha: dia.fecha, nombre, horas_del_dia: dia.horas, horas_por_dia: horasPorDia, frente_al_resto: frenteAlResto, clasificacion });
+      const fila = { fecha: dia.fecha, nombre, horas_por_dia: horasPorDia, frente_al_resto: frenteAlResto, clasificacion };
+      fila[columnaHoras] = dia.horas;
+      filas.push(fila);
     }
   }
   return filas;
@@ -254,29 +256,50 @@ async function extraerEquipo(page) {
     const equipo = [];
     const tablas = document.querySelectorAll('table');
     let tablaEquipo = null, headersEquipo = [];
+    let tablaSupervisor = null, headersSupervisor = [];
     for (const tabla of tablas) {
       if (tabla.offsetParent === null) continue;
       const thead = tabla.querySelector('thead');
       if (!thead) continue;
       const headers = Array.from(thead.querySelectorAll('th')).map(th => limpiar(th.textContent).toLowerCase());
       if (headers.includes('nombre') && headers.includes('fuente') && headers.some(h => h.includes('falta'))) {
-        tablaEquipo = tabla; headersEquipo = headers; break;
+        tablaEquipo = tabla; headersEquipo = headers; continue;
+      }
+      if (headers.includes('nombre') && headers.includes('supervisor')) {
+        tablaSupervisor = tabla; headersSupervisor = headers; continue;
       }
     }
     if (!tablaEquipo) return equipo;
-    const indiceColumna = (...alias) => {
-      for (const nombre of alias) { const e = headersEquipo.findIndex(h => h === nombre); if (e !== -1) return e; }
-      for (const nombre of alias) { const p = headersEquipo.findIndex(h => h.includes(nombre)); if (p !== -1) return p; }
+    const indiceColumna = (headers, ...alias) => {
+      for (const nombre of alias) { const e = headers.findIndex(h => h === nombre); if (e !== -1) return e; }
+      for (const nombre of alias) { const p = headers.findIndex(h => h.includes(nombre)); if (p !== -1) return p; }
       return -1;
     };
     const col = {
-      nombre: indiceColumna('nombre'),
-      fuente: indiceColumna('fuente'),
-      horasAprobadas: indiceColumna('horas aprobadas','aprobadas'),
-      enEsperaQc: indiceColumna('en espera del qc','en espera de qc','espera del qc','espera de qc','qc'),
-      noAprobadas: indiceColumna('no aprobadas','rechazadas'),
-      falta: indiceColumna('qué le falta','que le falta','falta'),
+      nombre: indiceColumna(headersEquipo, 'nombre'),
+      fuente: indiceColumna(headersEquipo, 'fuente'),
+      horasAprobadas: indiceColumna(headersEquipo, 'horas aprobadas','aprobadas'),
+      enEsperaQc: indiceColumna(headersEquipo, 'en espera del qc','en espera de qc','espera del qc','espera de qc','qc'),
+      noAprobadas: indiceColumna(headersEquipo, 'no aprobadas','rechazadas'),
+      falta: indiceColumna(headersEquipo, 'qué le falta','que le falta','falta'),
     };
+    const supMap = new Map();
+    if (tablaSupervisor) {
+      const colSup = {
+        nombre: indiceColumna(headersSupervisor, 'nombre'),
+        supervisor: indiceColumna(headersSupervisor, 'supervisor'),
+      };
+      if (colSup.nombre >= 0 && colSup.supervisor >= 0) {
+        tablaSupervisor.querySelectorAll('tbody tr').forEach((tr) => {
+          const tds = tr.querySelectorAll('td');
+          if (tds.length < headersSupervisor.length) return;
+          const nombre = limpiar(tds[colSup.nombre]?.textContent);
+          if (!nombre) return;
+          const supervisor = limpiar(tds[colSup.supervisor]?.textContent) || '';
+          supMap.set(nombre.toLowerCase(), supervisor);
+        });
+      }
+    }
     tablaEquipo.querySelectorAll('tbody tr').forEach((tr) => {
       const tds = tr.querySelectorAll('td');
       if (tds.length < headersEquipo.length) return;
@@ -288,7 +311,8 @@ async function extraerEquipo(page) {
       const noAprobadas = limpiar(tds[col.noAprobadas]?.textContent) || '0';
       const celdaFalta = col.falta >= 0 ? tds[col.falta] : null;
       const queFalta = celdaFalta ? limpiar(celdaFalta.textContent) : '';
-      equipo.push({ nombre, horas_aprobadas: horasAprobadas, en_espera_qc: enEsperaQc, no_aprobadas: noAprobadas, que_falta: queFalta });
+      const supervisor = supMap.get(nombre.toLowerCase()) || '';
+      equipo.push({ nombre, fuente, horas_aprobadas: horasAprobadas, en_espera_qc: enEsperaQc, no_aprobadas: noAprobadas, que_falta: queFalta, supervisor });
     });
     return equipo;
   });
@@ -360,8 +384,8 @@ async function extraerCalidad(page) {
 
 async function procesarEquipo(page) {
   console.log('\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
-  console.log('👥 EQUIPO / SU EQUIPO → equipo_empowerlink');
-  console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
+  console.log('👥 EQUIPO / SU EQUIPO → equipo_empowerlink + daily_podio.rechazadas');
+  console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
 
   const genteAbierta = await abrirTab(page, 'epxTabBtn-gente');
   if (!genteAbierta) {
@@ -385,30 +409,31 @@ async function procesarEquipo(page) {
     unicas.push(f);
   }
 
-  // equipo_empowerlink tiene un trigger de BD que bloquea actualizaciones
-  // de filas existentes. Solo insertamos las que no existen.
-  console.log(`→ Escribiendo ${unicas.length} registros en "equipo_empowerlink" (match por nombre)...`);
-  const { data: existentesDB, error: errorLectura } = await supabase.from('equipo_empowerlink').select('nombre');
-  const nombresExistentes = new Set();
-  if (!errorLectura && existentesDB) {
-    for (const r of existentesDB) nombresExistentes.add(r.nombre.toLowerCase());
-  }
-
-  const filasNuevas = unicas.filter(f => !nombresExistentes.has(f.nombre.toLowerCase()));
-  console.log(`   ${filasNuevas.length} nuevas, ${unicas.length - filasNuevas.length} ya existen (se omiten por trigger de BD)`);
-
+  // Upsert: insertar nuevos y actualizar supervisor (y demás campos) de existentes.
+  // La PK es `nombre`, por eso onConflict apunta a ella.
   let escritos = 0, errores = 0;
-  if (filasNuevas.length > 0) {
-    const { error } = await supabase.from('equipo_empowerlink').insert(filasNuevas);
-    if (!error) {
-      escritos = filasNuevas.length;
-    } else {
-      errores = filasNuevas.length;
-      console.warn(`⚠️ Error insertando en equipo_empowerlink: ${error.message}`);
-    }
+  console.log(`→ Upsert ${unicas.length} registros en "equipo_empowerlink" (match por nombre)...`);
+  const { error } = await supabase.from('equipo_empowerlink').upsert(unicas, { onConflict: 'nombre' });
+  if (!error) {
+    escritos = unicas.length;
+  } else {
+    errores = unicas.length;
+    console.warn(`⚠️ Error upserteando en equipo_empowerlink: ${error.message}`);
   }
 
-  return { escritos, errores, cambiosSupervisor: 0 };
+  // ── Escribir rechazadas diarias en daily_podio ──
+  const hoy = hoyCaracas();
+  const filasRechazadas = unicas.map(f => ({
+    fecha: hoy,
+    nombre: f.nombre,
+    horas_rechazadas_dia: parseFloat(String(f.rechazadas).replace(',', '.')) || 0
+  }));
+
+  console.log(`→ Escribiendo ${filasRechazadas.length} registros de rechazadas en "daily_podio" (fecha ${hoy})...`);
+  const resRechazadas = await upsertPorLotes('daily_podio', filasRechazadas, 'fecha,nombre');
+  console.log(`   ✅ ${resRechazadas.escritas} escritas | ${resRechazadas.errores} con error`);
+
+  return { escritos, errores, cambiosSupervisor: 0, rechazadas: resRechazadas };
 }
 
 const VISTA_BTN = {
@@ -430,8 +455,8 @@ async function procesarRanking(page, hoy, anioReferencia) {
   await page.waitForTimeout(1500);
 
   const combinaciones = [
-    { vista: 'directo', medida: 'prod', tabla: 'daily_podio', conflict: 'fecha,nombre' },
-    { vista: 'directo', medida: 'apr', tabla: 'daily_podio', conflict: 'fecha,nombre' },
+    { vista: 'directo', medida: 'prod', tabla: 'daily_podio', conflict: 'fecha,nombre', columnaHoras: 'horas_del_dia' },
+    { vista: 'directo', medida: 'apr', tabla: 'daily_podio', conflict: 'fecha,nombre', columnaHoras: 'horas_aprobadas_dia' },
   ];
 
   let totalEscritos = 0;
@@ -444,7 +469,7 @@ async function procesarRanking(page, hoy, anioReferencia) {
     const items = await extraerRanking(page);
     console.log(`   Personas encontradas: ${items.length}`);
     if (items.length === 0) { console.warn(`   ⚠️ No se encontraron personas para ${comb.vista}/${comb.medida}.`); continue; }
-    const filas = prepararFilasRanking(items, comb.vista, comb.medida, anioReferencia, hoy);
+    const filas = prepararFilasRanking(items, comb.vista, comb.medida, anioReferencia, hoy, comb.columnaHoras);
     console.log(`   Filas diarias a escribir: ${filas.length}`);
     if (filas.length === 0) { console.warn(`   ⚠️ No se generaron filas válidas.`); continue; }
     const resultado = await upsertPorLotes(comb.tabla, filas, comb.conflict);
@@ -573,6 +598,7 @@ async function run() {
     console.log('╠═══════════════════════════════════════════╣');
     console.log(`║ Equipo:           ${(resumen.equipo.escritos ?? 0).toString().padEnd(10)} escritas | ${(resumen.equipo.errores ?? 0).toString().padStart(3)} errores ║`);
     if (resumen.equipo.cambiosSupervisor) console.log(`║   ↳ Cambios a "Sin supervisor": ${resumen.equipo.cambiosSupervisor} ║`);
+    if (resumen.equipo.rechazadas) console.log(`║   ↳ Rechazadas:   ${(resumen.equipo.rechazadas.escritas ?? 0).toString().padEnd(10)} escritas | ${(resumen.equipo.rechazadas.errores ?? 0).toString().padStart(3)} errores ║`);
     console.log(`║ Ranking (directo): ${(resumen.ranking.escritas ?? 0).toString().padEnd(10)} escritas | ${(resumen.ranking.errores ?? 0).toString().padStart(3)} errores ║`);
     console.log(`║ Comercios:        ${(resumen.comercios.escritas ?? 0).toString().padEnd(10)} escritas | ${(resumen.comercios.errores ?? 0).toString().padStart(3)} errores ║`);
     console.log(`║ Calidad:          ${(resumen.calidad.escritos ?? 0).toString().padEnd(10)} escritas | ${(resumen.calidad.errores ?? 0).toString().padStart(3)} errores ║`);
