@@ -288,7 +288,7 @@ async function extraerEquipo(page) {
       const noAprobadas = limpiar(tds[col.noAprobadas]?.textContent) || '0';
       const celdaFalta = col.falta >= 0 ? tds[col.falta] : null;
       const queFalta = celdaFalta ? limpiar(celdaFalta.textContent) : '';
-      equipo.push({ nombre, fuente, horas_aprobadas: horasAprobadas, en_espera_qc: enEsperaQc, no_aprobadas: noAprobadas, que_falta: queFalta });
+      equipo.push({ nombre, horas_aprobadas: horasAprobadas, en_espera_qc: enEsperaQc, no_aprobadas: noAprobadas, que_falta: queFalta });
     });
     return equipo;
   });
@@ -385,29 +385,28 @@ async function procesarEquipo(page) {
     unicas.push(f);
   }
 
+  // equipo_empowerlink tiene un trigger de BD que bloquea actualizaciones
+  // de filas existentes. Solo insertamos las que no existen.
   console.log(`→ Escribiendo ${unicas.length} registros en "equipo_empowerlink" (match por nombre)...`);
-  const { data: existentesDB, error: errorLectura } = await supabase.from('equipo_empowerlink').select('nombre, supervisor, suppervisot_id');
-  const supervisorAnterior = new Map();
-  const suppervisotIdMap = new Map();
+  const { data: existentesDB, error: errorLectura } = await supabase.from('equipo_empowerlink').select('nombre');
+  const nombresExistentes = new Set();
   if (!errorLectura && existentesDB) {
-    for (const r of existentesDB) {
-      supervisorAnterior.set(r.nombre.toLowerCase(), r.supervisor);
-      suppervisotIdMap.set(r.nombre.toLowerCase(), r.suppervisot_id);
-    }
+    for (const r of existentesDB) nombresExistentes.add(r.nombre.toLowerCase());
   }
 
-  // Enriquecer filas con supervisor y suppervisot_id de la DB existente (trigger de BD valida integridad)
-  const unicasEnriquecidas = unicas.map(f => {
-    const clave = f.nombre.toLowerCase();
-    const supPrev = supervisorAnterior.get(clave);
-    const supId = suppervisotIdMap.get(clave);
-    const fila = { ...f };
-    if (supPrev != null) fila.supervisor = supPrev;
-    if (supId != null) fila.suppervisot_id = supId;
-    return fila;
-  });
+  const filasNuevas = unicas.filter(f => !nombresExistentes.has(f.nombre.toLowerCase()));
+  console.log(`   ${filasNuevas.length} nuevas, ${unicas.length - filasNuevas.length} ya existen (se omiten por trigger de BD)`);
 
-  const { escritos, errores } = await upsertPorLotes('equipo_empowerlink', unicasEnriquecidas, 'nombre');
+  let escritos = 0, errores = 0;
+  if (filasNuevas.length > 0) {
+    const { error } = await supabase.from('equipo_empowerlink').insert(filasNuevas);
+    if (!error) {
+      escritos = filasNuevas.length;
+    } else {
+      errores = filasNuevas.length;
+      console.warn(`⚠️ Error insertando en equipo_empowerlink: ${error.message}`);
+    }
+  }
 
   return { escritos, errores, cambiosSupervisor: 0 };
 }
