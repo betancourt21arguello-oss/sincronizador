@@ -295,7 +295,15 @@ async function extraerEquipo(page) {
           if (tds.length < headersSupervisor.length) return;
           const nombre = limpiar(tds[colSup.nombre]?.textContent);
           if (!nombre) return;
-          const supervisor = limpiar(tds[colSup.supervisor]?.textContent) || '';
+          const celdaSup = tds[colSup.supervisor];
+          const selectEl = celdaSup?.querySelector('select');
+          let supervisor = '';
+          if (selectEl) {
+            const opt = selectEl.options[selectEl.selectedIndex];
+            supervisor = opt ? opt.text : selectEl.value;
+          } else {
+            supervisor = limpiar(celdaSup?.textContent) || '';
+          }
           supMap.set(nombre.toLowerCase(), supervisor);
         });
       }
@@ -426,7 +434,7 @@ async function procesarEquipo(page) {
   const filasRechazadas = unicas.map(f => ({
     fecha: hoy,
     nombre: f.nombre,
-    horas_rechazadas_dia: parseFloat(String(f.rechazadas).replace(',', '.')) || 0
+    horas_rechazadas_dia: parseFloat(String(f.no_aprobadas).replace(',', '.')) || 0
   }));
 
   console.log(`→ Escribiendo ${filasRechazadas.length} registros de rechazadas en "daily_podio" (fecha ${hoy})...`);
