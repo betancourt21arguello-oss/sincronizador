@@ -1,0 +1,42 @@
+name: Scraper Unificado EmpowerLink (Hora Venezuela)
+
+on:
+  # Corre cada hora entre las 6:00 AM y 8:00 PM hora de Venezuela (UTC-4).
+  # 6 AM VZ = 10:00 UTC ... 8 PM VZ = 00:00 UTC (día siguiente)
+  schedule:
+    - cron: '0 10-23,0 * * *'
+  workflow_dispatch:
+
+jobs:
+  scraper:
+    name: Scraper Unificado EmpowerLink
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout del repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Instalar dependencias
+        run: npm ci
+
+      - name: Instalar navegador de Playwright
+        run: npx playwright install --with-deps chromium
+
+      - name: Ejecutar scraper unificado
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          EMPOWER_EMAIL: ${{ secrets.EMPOWER_EMAIL }}
+          EMPOWER_PASS: ${{ secrets.EMPOWER_PASS }}
+        run: node unified_scraper.js
+
+      - name: Resumir resultado
+        if: always()
+        run: echo "Scraper unificado finalizado a las $(date -u +%H:%M:%S) UTC"

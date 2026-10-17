@@ -1,0 +1,359 @@
+==============================================================================
+TABLAS DE SUPABASE DEL SCRAPER DEL PODIO
+==============================================================================
+
+Que es cada tabla, para que sirve y que estructura tiene.
+Generado el 2026-09-29 leyendo el esquema real
+del proyecto (endpoint OpenAPI de PostgREST), no a mano.
+
+------------------------------------------------------------------------------
+RESUMEN RAPIDO
+------------------------------------------------------------------------------
+
+  daily_podio ............ lo unico que se scrapea. Todo lo demas se deriva.
+  podio_semanal ......... la foto por semana (lo que se consulta).
+  podio_semanal_resumen . una fila por semana, para el reporte.
+  podio_hoy, podio_resumen_personas, podio_evolucion_diaria y
+  v_daily_podio .......... vistas de lectura, no se escriben.
+
+  equipo_empowerlink, equipo_snapshot y ranking_snapshots pertenecen a
+  OTROS flujos (supervisores y recruiters). El scraper del podio no las toca.
+
+  En la estructura de cada tabla, (PK) marca las columnas que forman la
+  clave primaria. Las descripciones en blanco son columnas sin comentario.
+
+==============================================================================
+TABLA  daily_podio    [7083 filas]
+==============================================================================
+
+  PARA QUE SIRVE
+    Guarda el detalle diario de produccion del "Ranking de su gente". Es lo
+    unico que se scrapea; todas las demas tablas se derivan de esta.
+
+  ROL EN EL FLUJO   ORIGEN DE TODO. La escribe el scraper, una fila por persona y dia.
+  LA ESCRIBE        podio_scraper.js (cada hora)
+  LA LEEN           podio_semanal.js, verificar_podio.js, reparar_podio.js, las vistas
+
+  ESTRUCTURA
+    fecha                        date                      Dia al que pertenece la fila (YYYY-MM-DD). (PK)
+    nombre                       text                      Persona. Ya normalizada: sin el "6." de posicion. (PK)
+    horas_del_dia                numeric                   HORAS REALES de ese dia. Es el numero que multiplica el grafico del portal.
+    horas_por_dia                text                      PROMEDIO DEL PERIODO del portal, no diario. No usar para sumar.
+    frente_al_resto              text                      RATIO DEL PERIODO del portal, no diario. No usar para comparar por dia.
+    clasificacion                text                      Etiqueta del portal (ej: "Bajo el resto").
+    created_at                   timestamp with time zone  
+    updated_at                   timestamp with time zone  
+    periodo_dias                 integer                   Cuantos dias abarca el periodo historico del portal (2 a 26).
+    periodo_total_horas          numeric                   Total del periodo del portal.
+    total_14d                    numeric                   Total de la ventana de 14 dias que termina en esta fecha.
+    mejor_dia_14d                numeric                   Su mejor dia dentro de esa ventana de 14 dias.
+    nota_perfil                  text                      
+    suma_ventana_14d             numeric                   Suma de las 14 posiciones de la serie (calculada aqui).
+    promedio_ventana_14d         numeric                   Esa misma suma dividida entre 14.
+    dias_con_produccion          smallint                  Cuantos de esos 14 dias produjo algo.
+    mediana_equipo_dia           numeric                   Mediana de TODO el equipo ese dia. Suele ser 0.
+    ratio_vs_mediana_dia         numeric                   Sus horas / esa mediana. NULL si la mediana es 0.
+    delta_vs_mediana_dia         numeric                   Diferencia en horas contra la mediana.
+    rank_dia                     integer                   Posicion ese dia; 1 = mas horas. Los empates comparten posicion.
+    total_equipo_dia             numeric                   Suma de horas de todo el equipo ese dia.
+    capturado_at                 timestamp with time zone  Momento en que se leyo del portal.
+    es_provisional               boolean                   true si el dia aun no consolidaba (normalmente el dia en curso).
+    fuente                       text                      De donde salio la fila.
+    mediana_activa_dia           numeric                   Mediana solo entre quienes SI produjeron. Es la referencia util.
+    ratio_vs_mediana_activa_dia  numeric                   Sus horas / la mediana activa. 0 = no produjo.
+    personas_activas_dia         integer                   Cuantas personas produjeron ese dia.
+    en_espera_qc                 numeric                   produccion menos aprobado DEL DIA, con piso en 0. Valor diario, no de negocio.
+    horas_aprobadas_dia          numeric                   Horas APROBADAS del dia. NULL = la fuente NO trae el dato de esa persona.
+    fuente_verif                 timestamp with time zone  Cuándo se escribio desde la RPC del portal. NULL = solo scraper viejo.
+
+==============================================================================
+TABLA  podio_semanal    [1222 filas]
+==============================================================================
+
+  PARA QUE SIRVE
+    Responde la pregunta de negocio: "en la semana del domingo 20:01 al
+    domingo 20:00, cuantas horas llevo, cuantas aprobadas y cuantas en
+    espera de QC".
+
+  ROL EN EL FLUJO   SNAPSHOT SEMANAL. La escribe el rollup, una fila por persona y semana.
+  LA ESCRIBE        podio_semanal.js (diario y al cierre del domingo)
+  LA LEEN           podio_semanal.js (reportes), la vista podio_semanal_resumen
+
+  ESTRUCTURA
+    semana               date                      DOMINGO DE CIERRE de la semana. (PK)
+    fecha_inicio         date                      Primer dia de la ventana (domingo de apertura).
+    fecha_fin            date                      Ultimo dia de la ventana (domingo de cierre).
+    nombre               text                      Persona. (PK)
+    horas_producidas     numeric                   Suma de las horas del dia en la ventana. El total de la semana.
+    horas_aprobadas      numeric                   Suma de lo aprobado en los dias CON dato de QC.
+    horas_en_espera_qc   numeric                   produccion de los dias con QC menos lo aprobado, con piso en 0. NULL = sin dato de QC.
+    dias_registrados     integer                   Filas que caiaron en la ventana.
+    dias_con_produccion  integer                   Cuantos de esos dias produjo mas de 0 horas.
+    dias_con_aprobacion  integer                   Cuantos dias tienen aprobado mayor que 0.
+    mejor_dia            numeric                   Su mejor dia dentro de la semana.
+    mejor_fecha          date                      Que dia fue ese.
+    calculado_at         timestamp with time zone  Cuándo se calculo este snapshot.
+    nota_limites         text                      Criterio de limites usado, para auditar una fila vieja.
+    dias_con_dato_qc     integer                   Dias de la ventana con aprobado conocido. Si es menor que dias_registrados, el pendiente cubre solo esos dias.
+    cobertura_qc         numeric                   dias_con_dato_qc / dias_registrados. 1 = la semana entera es comparable; 0 = el origen no trajo QC de esa persona.
+
+==============================================================================
+TABLA  equipo_empowerlink    [154 filas]
+==============================================================================
+
+  PARA QUE SIRVE
+    Una fila por miembro: supervisor asignado, horas aprobadas/no aprobadas,
+    el texto de lo que le falta y (desde la migracion 0011) el correo
+    institucional, el id real del participante y el estado de buzon/head
+    mount.
+
+  ROL EN EL FLUJO   MAESTRO DE PERSONAS. La escribe index.js y la completa snapshot.js.
+  LA ESCRIBE        index.js (scrap hourly), snapshot.js
+  LA LEEN           asignar_supervisores.js, snapshot.js
+
+  ESTRUCTURA
+    nombre            text                      Nombre del miembro del equipo (clave primaria). (PK)
+    horas_aprobadas   text                      
+    no_aprobadas      text                      
+    supervisor        text                      
+    flag              text                      Texto de lo que le falta al miembro. Vacío si está al día.
+    updated_at        timestamp with time zone  
+    suppervisot_id    uuid                      
+    fuente            text                      
+    created_at        timestamp with time zone  
+    tiene_headmount   boolean                   
+    justificacion     text                      
+    justificacion_at  timestamp with time zone  
+    justificacion_by  uuid                      
+    estado            text                      
+    id                uuid                      
+    PREV_MONTH        text                      
+    whatsapp          text                      
+    en_espera_qc      text                      
+
+==============================================================================
+TABLA  equipo_snapshot    [2005 filas]
+==============================================================================
+
+  PARA QUE SIRVE
+    Guarda como estaba el equipo en cada fecha, para comparar un dia con
+    otro y no solo contra el estado actual.
+
+  ROL EN EL FLUJO   HISTORICO DIARIO de equipo_empowerlink. La escribe snapshot.js.
+  LA ESCRIBE        snapshot.js
+  LA LEEN           reportes; el scraper del podio no la toca
+
+  ESTRUCTURA
+    fecha            date                       (PK)
+    nombre           text                       (PK)
+    horas_aprobadas  text                      
+    no_aprobadas     text                      
+    supervisor       text                      
+    estado           text                      
+    created_at       timestamp with time zone  
+    en_espera_qc     text                      
+
+==============================================================================
+TABLA  ranking_snapshots    [18 filas]
+==============================================================================
+
+  PARA QUE SIRVE
+    Ranking de recruiters por periodo (position / score).
+
+  ROL EN EL FLUJO   POSICION DE RECLUTADORES. No participa del podio.
+  LA ESCRIBE        otro flujo
+  LA LEEN           otro flujo
+
+  ESTRUCTURA
+    period        text                       (PK)
+    recruiter_id  uuid                       (PK)
+    position      integer                   
+    score         bigint                    
+    created_at    timestamp with time zone  
+
+==============================================================================
+VISTA  podio_semanal_resumen    [8 filas]
+==============================================================================
+
+  PARA QUE SIRVE
+    Suma podio_semanal por semana: agentes, producidas, aprobadas y
+    pendientes, mas cuantos agentes tienen dato de QC y cuantos no.
+
+  ROL EN EL FLUJO   Una fila por semana, para el reporte. Se lee, no se escribe.
+  LA ESCRIBE        -
+  LA LEEN           podio_semanal.js (imprimirResumen)
+
+  ESTRUCTURA
+    semana                 date     
+    fecha_inicio           date     
+    fecha_fin              date     
+    agentes                bigint   
+    horas_producidas       numeric  
+    horas_aprobadas        numeric  
+    horas_en_espera_qc     numeric  
+    agentes_con_dato_qc    bigint   
+    agentes_sin_dato_qc    bigint   
+    agentes_con_pendiente  bigint   
+
+==============================================================================
+VISTA  podio_hoy    [154 filas]
+==============================================================================
+
+  PARA QUE SIRVE
+    Consulta rapida del estado de hoy sin recalcular nada.
+
+  ROL EN EL FLUJO   El podio del ultimo dia, con metricas ya calculadas.
+  LA ESCRIBE        -
+  LA LEEN           reportes y panel
+
+  ESTRUCTURA
+    nombre                       text      (PK)
+    fecha                        date      (PK)
+    horas_del_dia                numeric  
+    rank_dia                     integer  
+    personas_activas_dia         integer  
+    mediana_equipo_dia           numeric  
+    mediana_activa_dia           numeric  
+    ratio_vs_mediana_activa_dia  numeric  
+    delta_vs_mediana_dia         numeric  
+    promedio_ventana_14d         numeric  
+    promedio_periodo_sitio       text     
+    ratio_periodo_sitio          text     
+    clasificacion                text     
+    es_provisional               boolean  
+
+==============================================================================
+VISTA  podio_resumen_personas    [154 filas]
+==============================================================================
+
+  PARA QUE SIRVE
+    Horas totales, promedio, mejor dia y dias en cero de cada quien.
+
+  ROL EN EL FLUJO   Una fila por persona, con totales historicos.
+  LA ESCRIBE        -
+  LA LEEN           reportes y panel
+
+  ESTRUCTURA
+    nombre               text     
+    dias_registrados     bigint   
+    horas_total          numeric  
+    horas_promedio       numeric  
+    mejor_dia            numeric  
+    peor_dia             numeric  
+    dias_con_produccion  bigint   
+    dias_en_cero         bigint   
+    primera_fecha        date     
+    ultima_fecha         date     
+    pct_dias_activos     numeric  
+
+==============================================================================
+VISTA  podio_evolucion_diaria    [46 filas]
+==============================================================================
+
+  PARA QUE SIRVE
+    Mediana, maximo y cuantas personas produjeron cada dia. Es la base de
+    las comparaciones "por encima / por debajo del resto".
+
+  ROL EN EL FLUJO   Una fila por dia, con el agregado del equipo.
+  LA ESCRIBE        -
+  LA LEEN           reportes y panel
+
+  ESTRUCTURA
+    fecha                    date     
+    personas                 bigint   
+    horas_totales            numeric  
+    horas_promedio           numeric  
+    mediana                  numeric  
+    maximo                   numeric  
+    personas_con_produccion  bigint   
+    personas_en_cero         bigint   
+
+==============================================================================
+VISTA  v_daily_podio    [7083 filas]
+==============================================================================
+
+  PARA QUE SIRVE
+    Replica en SQL lo que hacia el scraper viejo: suma y promedio de los 14
+    dias terminados en cada fecha, mas el QC efectivo a la fecha.
+
+  ROL EN EL FLUJO   daily_podio + ventanas moviles de 14 dias ya calculadas.
+  LA ESCRIBE        -
+  LA LEEN           reportes y panel
+
+  ESTRUCTURA
+    fecha                        date                       (PK)
+    nombre                       text                       (PK)
+    horas_del_dia                numeric                   
+    horas_por_dia                text                      
+    frente_al_resto              text                      
+    clasificacion                text                      
+    created_at                   timestamp with time zone  
+    updated_at                   timestamp with time zone  
+    periodo_dias                 integer                   
+    periodo_total_horas          numeric                   
+    total_14d                    numeric                   
+    mejor_dia_14d                numeric                   
+    nota_perfil                  text                      
+    suma_ventana_14d             numeric                   
+    promedio_ventana_14d         numeric                   
+    dias_con_produccion          smallint                  
+    mediana_equipo_dia           numeric                   
+    ratio_vs_mediana_dia         numeric                   
+    delta_vs_mediana_dia         numeric                   
+    rank_dia                     integer                   
+    total_equipo_dia             numeric                   
+    capturado_at                 timestamp with time zone  
+    es_provisional               boolean                   
+    fuente                       text                      
+    mediana_activa_dia           numeric                   
+    ratio_vs_mediana_activa_dia  numeric                   
+    personas_activas_dia         integer                   
+    en_espera_qc                 numeric                   
+    horas_aprobadas_dia          numeric                   
+    fuente_verif                 timestamp with time zone  
+    ventana_14d_calculada        numeric                   
+    dias_produccion_14d          smallint                  
+    qc_ultima_fecha              date                      
+    qc_efectivo                  numeric                   
+    verificado                   boolean                   
+
+==============================================================================
+COMO SE RELACIONAN
+==============================================================================
+
+  app.empowerlinkbpo.com
+        |
+        v
+  RPC partner_ranking_de_mi_gente  (serie_horas[14] + serie_aprobadas[14])
+        |
+        v
+  daily_podio      una fila por persona y dia  <-- LO UNICO QUE SE SCRAPEA
+        |
+        +--> vistas de lectura: podio_hoy, podio_resumen_personas,
+        |                        podio_evolucion_diaria, v_daily_podio
+        |
+        v
+  podio_semanal    una fila por persona y semana
+        |
+        +--> podio_semanal_resumen   una fila por semana
+
+------------------------------------------------------------------------------
+LA SEMANA: POR QUE SON 8 DIAS Y NO 7
+------------------------------------------------------------------------------
+
+  La semana va del domingo 20:01 al domingo 20:00 hora de Venezuela,
+  o sea 168 horas. Como el origen solo tiene dias de calendario, la
+  ventana se materializa como 8 DIAS: del domingo de apertura al domingo
+  de cierre, ambos incluidos.
+
+  Un domingo es a la vez CIERRE de una semana y APERTURA de la siguiente,
+  asi que cuenta en las dos. Por eso las ventanas de semanas consecutivas
+  se solapan 1 dia de cada 8. Es lo que hace cuadrar los totales.
+
+  Comprobado contra lo que publica el portal:
+    ventana dom 20 -> dom 27 (8 dias) : 5 de 5 personas coinciden
+    ventana lun 21 -> dom 27 (7 dias) : 1 de 5 coincide
+
+==============================================================================
+FIN
+==============================================================================
