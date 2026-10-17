@@ -105,10 +105,12 @@ async function extraerRanking(page) {
       filas.forEach((tr) => {
         const tds = tr.querySelectorAll('td');
         if (tds.length < 2) return;
-        const nombre = normalizarNombre(tds[0].textContent);
+        // Columna 0 es "#" (número), columna 1 es el nombre en la tabla de ranking
+        const nombreCol = /^\d+$/.test(limpiar(tds[0]?.textContent)) ? 1 : 0;
+        const nombre = normalizarNombre(tds[nombreCol]?.textContent);
         if (!nombre) return;
         let horasPorDia = '', frenteAlResto = '', clasificacion = '';
-        for (let i = 1; i < tds.length; i++) {
+        for (let i = nombreCol + 1; i < tds.length; i++) {
           const texto = limpiar(tds[i].textContent);
           if (!texto) continue;
           const mHoras = texto.match(/(\d+[.,]\d+)\s*h/i); if (mHoras && !horasPorDia) horasPorDia = mHoras[1] + ' h';
@@ -116,6 +118,12 @@ async function extraerRanking(page) {
           if (/bajo|sobre|encima|debajo/i.test(texto) && !clasificacion) clasificacion = texto;
         }
         const sparkline_titles = [];
+        const celdaImagen = tds[tds.length - 1];
+        const roleImg = celdaImagen ? celdaImagen.querySelector('[role="img"]') : null;
+        if (roleImg) {
+          const label = roleImg.getAttribute('aria-label') || '';
+          sparkline_titles.push(label);
+        }
         tr.querySelectorAll('svg rect').forEach((rect) => { const titleEl = rect.querySelector('title'); const title = rect.getAttribute('title') || rect.title || (titleEl ? titleEl.textContent : ''); if (title) sparkline_titles.push(title); });
         items.push({ nombre, horas_por_dia: horasPorDia, frente_al_resto: frenteAlResto, clasificacion: clasificacion, sparkline_titles });
       });
@@ -131,6 +139,8 @@ async function extraerRanking(page) {
         let frenteAlResto = ''; const mFrente = textoCompleto.match(/([\d.,]+\s*veces\s*la\s*mediana)/i); if (mFrente) frenteAlResto = mFrente[1];
         let clasificacion = ''; const mClas = textoCompleto.match(/(bajo\s*el\s*resto|sobre\s*el\s*resto|encima\s*del\s*resto|debajo\s*del\s*resto)/i); if (mClas) clasificacion = mClas[1];
         const sparkline_titles = []; card.querySelectorAll('svg rect').forEach((rect) => { const titleEl = rect.querySelector('title'); const title = rect.getAttribute('title') || rect.title || (titleEl ? titleEl.textContent : ''); if (title) sparkline_titles.push(title); });
+        const roleImg = card.querySelector('[role="img"]');
+        if (roleImg) { const label = roleImg.getAttribute('aria-label') || ''; sparkline_titles.push(label); }
         items.push({ nombre, horas_por_dia: horasPorDia, frente_al_resto: frenteAlResto, clasificacion, sparkline_titles });
       });
     }
@@ -157,6 +167,28 @@ function parsearRectTitle(title, anioReferencia) {
   return { fecha: `${anioReferencia}-${String(mes).padStart(2,'0')}-${String(dia).padStart(2,'0')}`, horas: Number(horas.toFixed(2)) };
 }
 
+function parsearImgAlt(alt, anioReferencia) {
+  if (!alt || typeof alt !== 'string') return [];
+  const resultados = [];
+  const matchDias = alt.match(/Día por día:\s*([^."]+)/i);
+  if (!matchDias) return resultados;
+  const valoresDia = matchDias[1].split(';').map(v => v.trim()).filter(Boolean);
+  const matchRango = alt.match(/del\s+(\d{1,2})\s+([a-záéíóúñ]+)\s+al\s+(\d{1,2})\s+([a-záéíóúñ]+)/i);
+  if (!matchRango) return resultados;
+  const diaInicio = parseInt(matchRango[1], 10);
+  const mesStr = matchRango[2].toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').slice(0, 3);
+  const mes = MESES2[mesStr];
+  if (!mes) return resultados;
+  const totalDias = Math.min(valoresDia.length, 31);
+  for (let i = 0; i < totalDias; i++) {
+    const dia = diaInicio + i;
+    const horasStr = valoresDia[i].replace(',', '.');
+    const horas = parseFloat(horasStr) || 0.0;
+    resultados.push({ fecha: `${anioReferencia}-${String(mes).padStart(2,'0')}-${String(dia).padStart(2,'0')}`, horas: Number(horas.toFixed(2)) });
+  }
+  return resultados;
+}
+
 function ajustarAnioVentana(fecha, hoy) {
   if (!hoy || fecha <= hoy) return fecha;
   const [anio, mes, dia] = fecha.split('-');
@@ -173,17 +205,22 @@ function prepararFilasRanking(items, vista, medida, anioReferencia, hoy) {
     const frenteAlResto = (item.frente_al_resto || '').trim() || null;
     const clasificacion = (item.clasificacion || '').trim() || null;
     const dias = [];
-    for (const title of (item.sparkline_titles || item.sparkline_titles || [])) {
-      const parsed = parsearRectTitle(title, anioReferencia);
-      if (!parsed) continue;
-      dias.push({ fecha: ajustarAnioVentana(parsed.fecha, hoy), horas: parsed.horas });
+    for (const title of (item.sparkline_titles || [])) {
+      const parsedImg = parsearImgAlt(title, anioReferencia);
+      for (const p of parsedImg) {
+        dias.push({ fecha: ajustarAnioVentana(p.fecha, hoy), horas: p.horas });
+      }
+      const parsedRect = parsearRectTitle(title, anioReferencia);
+      if (parsedRect) {
+        dias.push({ fecha: ajustarAnioVentana(parsedRect.fecha, hoy), horas: parsedRect.horas });
+      }
     }
     if (dias.length === 0) continue;
     for (const dia of dias) {
       const clave = `${dia.fecha}_${nombre.toLowerCase()}_${vista}_${medida}`;
       if (vistas.has(clave)) continue;
       vistas.add(clave);
-      filas.push({ fecha: dia.fecha, nombre, vista, medida, horas_del_dia: dia.horas, horas_por_dia: horasPorDia, frente_al_resto: frenteAlResto, clasificacion });
+      filas.push({ fecha: dia.fecha, nombre, horas_del_dia: dia.horas, horas_por_dia: horasPorDia, frente_al_resto: frenteAlResto, clasificacion });
     }
   }
   return filas;
@@ -239,7 +276,6 @@ async function extraerEquipo(page) {
       enEsperaQc: indiceColumna('en espera del qc','en espera de qc','espera del qc','espera de qc','qc'),
       noAprobadas: indiceColumna('no aprobadas','rechazadas'),
       falta: indiceColumna('qué le falta','que le falta','falta'),
-      supervisor: indiceColumna('supervisor'),
     };
     tablaEquipo.querySelectorAll('tbody tr').forEach((tr) => {
       const tds = tr.querySelectorAll('td');
@@ -250,11 +286,9 @@ async function extraerEquipo(page) {
       const horasAprobadas = limpiar(tds[col.horasAprobadas]?.textContent) || '0';
       const enEsperaQc = limpiar(tds[col.enEsperaQc]?.textContent) || '0';
       const noAprobadas = limpiar(tds[col.noAprobadas]?.textContent) || '0';
-      const supervisor = col.supervisor >= 0 ? limpiar(tds[col.supervisor]?.textContent) : null;
       const celdaFalta = col.falta >= 0 ? tds[col.falta] : null;
-      const faltas = celdaFalta ? Array.from(celdaFalta.querySelectorAll('span.epx-falta')).map(s => limpiar(s.textContent)).filter(Boolean) : [];
-      const alDia = !!celdaFalta?.querySelector('span.epx-ok');
-      equipo.push({ nombre, fuente, horas_aprobadas: horasAprobadas, en_espera_qc: enEsperaQc, no_aprobadas: noAprobadas, supervisor: supervisor || null, faltas, al_dia: alDia });
+      const queFalta = celdaFalta ? limpiar(celdaFalta.textContent) : '';
+      equipo.push({ nombre, fuente, horas_aprobadas: horasAprobadas, en_espera_qc: enEsperaQc, no_aprobadas: noAprobadas, que_falta: queFalta });
     });
     return equipo;
   });
@@ -325,9 +359,9 @@ async function extraerCalidad(page) {
 }
 
 async function procesarEquipo(page) {
-  console.log('\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
+  console.log('\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
   console.log('👥 EQUIPO / SU EQUIPO → equipo_empowerlink');
-  console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
+  console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
 
   const genteAbierta = await abrirTab(page, 'epxTabBtn-gente');
   if (!genteAbierta) {
@@ -352,34 +386,48 @@ async function procesarEquipo(page) {
   }
 
   console.log(`→ Escribiendo ${unicas.length} registros en "equipo_empowerlink" (match por nombre)...`);
-  const { data: existentesDB, error: errorLectura } = await supabase.from('equipo_empowerlink').select('nombre, supervisor');
-  let cambiosSupervisor = 0;
+  const { data: existentesDB, error: errorLectura } = await supabase.from('equipo_empowerlink').select('nombre, supervisor, suppervisot_id');
   const supervisorAnterior = new Map();
+  const suppervisotIdMap = new Map();
   if (!errorLectura && existentesDB) {
-    for (const r of existentesDB) { supervisorAnterior.set(r.nombre.toLowerCase(), r.supervisor); }
-  }
-
-  const { escritos, errores } = await upsertPorLotes('equipo_empowerlink', unicas, 'nombre');
-
-  const SIN_SUPERVISOR = 'sin supervisor';
-  for (const f of unicas) {
-    const supPrev = supervisorAnterior.get(f.nombre.toLowerCase());
-    const supNuevo = (f.supervisor || '').toLowerCase();
-    if (supPrev && supPrev.toLowerCase() !== SIN_SUPERVISOR && supNuevo === SIN_SUPERVISOR) {
-      cambiosSupervisor++;
-      console.warn(`   ⚠️ Supervisor cambió a "Sin supervisor": ${f.nombre} (era "${supPrev}")`);
+    for (const r of existentesDB) {
+      supervisorAnterior.set(r.nombre.toLowerCase(), r.supervisor);
+      suppervisotIdMap.set(r.nombre.toLowerCase(), r.suppervisot_id);
     }
   }
 
-  return { escritos, errores, cambiosSupervisor };
+  // Enriquecer filas con supervisor y suppervisot_id de la DB existente (trigger de BD valida integridad)
+  const unicasEnriquecidas = unicas.map(f => {
+    const clave = f.nombre.toLowerCase();
+    const supPrev = supervisorAnterior.get(clave);
+    const supId = suppervisotIdMap.get(clave);
+    const fila = { ...f };
+    if (supPrev != null) fila.supervisor = supPrev;
+    if (supId != null) fila.suppervisot_id = supId;
+    return fila;
+  });
+
+  const { escritos, errores } = await upsertPorLotes('equipo_empowerlink', unicasEnriquecidas, 'nombre');
+
+  return { escritos, errores, cambiosSupervisor: 0 };
 }
 
-async function procesarRanking(page, hoy, anioReferencia) {
-  console.log('\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
-  console.log('📊 RANKING DE SU GENTE → daily_podio');
-  console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
+const VISTA_BTN = {
+  directo: 'button:has-text("Su gente directa")',
+  empresa: 'button:has-text("Gente de sus empresas")',
+};
 
-  await page.waitForSelector('button[data-rankvista]', { timeout: 30000 }).catch(() => {});
+const MEDIDA_BTN = {
+  prod: 'button:has-text("Producidas")',
+  apr: 'button:has-text("Aprobadas")',
+};
+
+async function procesarRanking(page, hoy, anioReferencia) {
+  console.log('\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
+  console.log('📊 RANKING DE SU GENTE → daily_podio');
+  console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
+
+  await page.waitForSelector('button:has-text("Su gente directa"), button:has-text("Gente de sus empresas")', { timeout: 30000 }).catch(() => {});
   await page.waitForTimeout(1500);
 
   const combinaciones = [
@@ -387,13 +435,13 @@ async function procesarRanking(page, hoy, anioReferencia) {
     { vista: 'directo', medida: 'apr', tabla: 'daily_podio', conflict: 'fecha,nombre' },
   ];
 
-  let totalEscritas = 0;
+  let totalEscritos = 0;
   let totalErrores = 0;
 
   for (const comb of combinaciones) {
     console.log(`\n▶ Vista: ${comb.vista} | Medida: ${comb.medida} → Tabla: ${comb.tabla}`);
-    await clickRankingButton(page, `button[data-rankvista="${comb.vista}"]`);
-    await clickRankingButton(page, `button[data-rankmedida="${comb.medida}"]`);
+    await clickRankingButton(page, VISTA_BTN[comb.vista]);
+    await clickRankingButton(page, MEDIDA_BTN[comb.medida]);
     const items = await extraerRanking(page);
     console.log(`   Personas encontradas: ${items.length}`);
     if (items.length === 0) { console.warn(`   ⚠️ No se encontraron personas para ${comb.vista}/${comb.medida}.`); continue; }
@@ -401,20 +449,20 @@ async function procesarRanking(page, hoy, anioReferencia) {
     console.log(`   Filas diarias a escribir: ${filas.length}`);
     if (filas.length === 0) { console.warn(`   ⚠️ No se generaron filas válidas.`); continue; }
     const resultado = await upsertPorLotes(comb.tabla, filas, comb.conflict);
-    totalEscritas += resultado.escritas;
+    totalEscritos += resultado.escritos;
     totalErrores += resultado.errores;
-    console.log(`   ✅ ${resultado.escritas} escritas | ${resultado.errores} con error en "${comb.tabla}"`);
+    console.log(`   ✅ ${resultado.escritos} escritas | ${resultado.errores} con error en "${comb.tabla}"`);
   }
 
-  return { escritas: totalEscritas, errores: totalErrores };
+  return { escritas: totalEscritos, errores: totalErrores };
 }
 
 async function procesarComercios(page, hoy, anioReferencia) {
-  console.log('\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
+  console.log('\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
   console.log('🏢 GENTE DE SUS EMPRESAS → podio_comercios');
-  console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
+  console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
 
-  await page.waitForSelector('button[data-rankvista]', { timeout: 30000 }).catch(() => {});
+  await page.waitForSelector('button:has-text("Su gente directa"), button:has-text("Gente de sus empresas")', { timeout: 30000 }).catch(() => {});
   await page.waitForTimeout(1500);
 
   const combinaciones = [
@@ -422,32 +470,33 @@ async function procesarComercios(page, hoy, anioReferencia) {
     { vista: 'empresa', medida: 'apr', tabla: 'podio_comercios', conflict: 'fecha,nombre,vista,medida' },
   ];
 
-  let totalEscritas = 0;
+  let totalEscritos = 0;
   let totalErrores = 0;
 
   for (const comb of combinaciones) {
     console.log(`\n▶ Vista: ${comb.vista} | Medida: ${comb.medida} → Tabla: ${comb.tabla}`);
-    await clickRankingButton(page, `button[data-rankvista="${comb.vista}"]`);
-    await clickRankingButton(page, `button[data-rankmedida="${comb.medida}"]`);
+    await clickRankingButton(page, VISTA_BTN[comb.vista]);
+    await clickRankingButton(page, MEDIDA_BTN[comb.medida]);
     const items = await extraerRanking(page);
     console.log(`   Personas encontradas: ${items.length}`);
     if (items.length === 0) { console.warn(`   ⚠️ No se encontraron personas para ${comb.vista}/${comb.medida}.`); continue; }
     const filas = prepararFilasRanking(items, comb.vista, comb.medida, anioReferencia, hoy);
     console.log(`   Filas diarias a escribir: ${filas.length}`);
     if (filas.length === 0) { console.warn(`   ⚠️ No se generaron filas válidas.`); continue; }
-    const resultado = await upsertPorLotes(comb.tabla, filas, comb.conflict);
-    totalEscritas += resultado.escritas;
+    const filasConVistaMedida = filas.map(f => ({ ...f, vista: comb.vista, medida: comb.medida }));
+    const resultado = await upsertPorLotes(comb.tabla, filasConVistaMedida, comb.conflict);
+    totalEscritos += resultado.escritos;
     totalErrores += resultado.errores;
-    console.log(`   ✅ ${resultado.escritas} escritas | ${resultado.errores} con error en "${comb.tabla}"`);
+    console.log(`   ✅ ${resultado.escritos} escritas | ${resultado.errores} con error en "${comb.tabla}"`);
   }
 
-  return { escritas: totalEscritas, errores: totalErrores };
+  return { escritas: totalEscritos, errores: totalErrores };
 }
 
 async function procesarCalidad(page) {
-  console.log('\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
+  console.log('\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
   console.log('🎯 CALIDAD → empowerlink_calidad');
-  console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
+  console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
 
   const calidadAbierta = await abrirTab(page, 'epxTabBtn-calidad');
   if (!calidadAbierta) {
@@ -467,9 +516,9 @@ async function procesarCalidad(page) {
 }
 
 async function tomarSnapshot() {
-  console.log('\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
+  console.log('\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
   console.log('📸 SNAPSHOT → equipo_snapshot');
-  console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
+  console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
 
   const hoy = hoyCaracas();
   const { data: filas, error } = await supabase
@@ -520,15 +569,15 @@ async function run() {
     resumen.equipo = await procesarEquipo(page);
     resumen.snapshot = await tomarSnapshot();
 
-    console.log('\n╔═══════════════════════════════════════════╗');
+    console.log('\n╔══════════════════════════════════════════╗');
     console.log('║           RESUMEN DEL SCRAPER             ║');
     console.log('╠═══════════════════════════════════════════╣');
-    console.log(`║ Equipo:           ${(resumen.equipo.escritas ?? 0).toString().padEnd(10)} escritas | ${(resumen.equipo.errores ?? 0).toString().padStart(3)} errores ║`);
+    console.log(`║ Equipo:           ${(resumen.equipo.escritos ?? 0).toString().padEnd(10)} escritas | ${(resumen.equipo.errores ?? 0).toString().padStart(3)} errores ║`);
     if (resumen.equipo.cambiosSupervisor) console.log(`║   ↳ Cambios a "Sin supervisor": ${resumen.equipo.cambiosSupervisor} ║`);
     console.log(`║ Ranking (directo): ${(resumen.ranking.escritas ?? 0).toString().padEnd(10)} escritas | ${(resumen.ranking.errores ?? 0).toString().padStart(3)} errores ║`);
     console.log(`║ Comercios:        ${(resumen.comercios.escritas ?? 0).toString().padEnd(10)} escritas | ${(resumen.comercios.errores ?? 0).toString().padStart(3)} errores ║`);
-    console.log(`║ Calidad:          ${(resumen.calidad.escritas ?? 0).toString().padEnd(10)} escritas | ${(resumen.calidad.errores ?? 0).toString().padStart(3)} errores ║`);
-    console.log(`║ Snapshot:         ${(resumen.snapshot.escritas ?? 0).toString().padEnd(10)} escritas | ${(resumen.snapshot.errores ?? 0).toString().padStart(3)} errores ║`);
+    console.log(`║ Calidad:          ${(resumen.calidad.escritos ?? 0).toString().padEnd(10)} escritas | ${(resumen.calidad.errores ?? 0).toString().padStart(3)} errores ║`);
+    console.log(`║ Snapshot:         ${(resumen.snapshot.escritos ?? 0).toString().padEnd(10)} escritas | ${(resumen.snapshot.errores ?? 0).toString().padStart(3)} errores ║`);
     console.log('╚═══════════════════════════════════════════╝');
     console.log('\n✅ Scraper unificado completado.');
   } catch (error) {
