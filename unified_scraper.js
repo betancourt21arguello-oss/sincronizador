@@ -107,8 +107,11 @@ async function extraerRanking(page) {
         if (tds.length < 2) return;
         // Columna 0 es "#" (número), columna 1 es el nombre en la tabla de ranking
         const nombreCol = /^\d+$/.test(limpiar(tds[0]?.textContent)) ? 1 : 0;
-        const nombre = normalizarNombre(tds[nombreCol]?.textContent);
+        const nombreB = tds[nombreCol]?.querySelector('b');
+        const nombre = normalizarNombre(nombreB ? nombreB.textContent : tds[nombreCol]?.textContent);
         if (!nombre) return;
+        if (/^\d+$/.test(nombre)) return;
+        if (/asesor/i.test(nombre)) return;
         let horasPorDia = '', frenteAlResto = '', clasificacion = '';
         for (let i = nombreCol + 1; i < tds.length; i++) {
           const texto = limpiar(tds[i].textContent);
@@ -125,15 +128,22 @@ async function extraerRanking(page) {
           sparkline_titles.push(label);
         }
         tr.querySelectorAll('svg rect').forEach((rect) => { const titleEl = rect.querySelector('title'); const title = rect.getAttribute('title') || rect.title || (titleEl ? titleEl.textContent : ''); if (title) sparkline_titles.push(title); });
-        items.push({ nombre, horas_por_dia: horasPorDia, frente_al_resto: frenteAlResto, clasificacion: clasificacion, sparkline_titles });
+        const svgSpark = (celdaImagen ? celdaImagen.querySelector('svg.epx-spark') : null) || tr.querySelector('svg.epx-spark');
+        const ariaSpark = svgSpark ? (svgSpark.getAttribute('aria-label') || '') : '';
+        const empEl = tr.querySelector('td.epx-rank-emp-c, .ps.epx-rank-empm');
+        const empresa = limpiar(empEl ? empEl.textContent : '');
+        items.push({ nombre, horas_por_dia: horasPorDia, frente_al_resto: frenteAlResto, clasificacion: clasificacion, sparkline_titles, aria: ariaSpark, empresa });
       });
     }
     if (items.length === 0) {
       const cards = document.querySelectorAll('.epx-card.epx-rank');
       cards.forEach((card) => {
         const nombreEl = card.querySelector('.epx-rank-quien, .quien, [data-quien], b') || card;
-        const nombre = normalizarNombre(nombreEl.textContent);
+        const nombreB = nombreEl.querySelector ? nombreEl.querySelector('b') : null;
+        const nombre = normalizarNombre(nombreB ? nombreB.textContent : nombreEl.textContent);
         if (!nombre) return;
+        if (/^\d+$/.test(nombre)) return;
+        if (/asesor/i.test(nombre)) return;
         const textoCompleto = limpiar(card.textContent);
         let horasPorDia = ''; const mHoras = textoCompleto.match(/(\d+[.,]\d+)\s*h/i); if (mHoras) horasPorDia = mHoras[0];
         let frenteAlResto = ''; const mFrente = textoCompleto.match(/([\d.,]+\s*veces\s*la\s*mediana)/i); if (mFrente) frenteAlResto = mFrente[1];
@@ -141,7 +151,11 @@ async function extraerRanking(page) {
         const sparkline_titles = []; card.querySelectorAll('svg rect').forEach((rect) => { const titleEl = rect.querySelector('title'); const title = rect.getAttribute('title') || rect.title || (titleEl ? titleEl.textContent : ''); if (title) sparkline_titles.push(title); });
         const roleImg = card.querySelector('[role="img"]');
         if (roleImg) { const label = roleImg.getAttribute('aria-label') || ''; sparkline_titles.push(label); }
-        items.push({ nombre, horas_por_dia: horasPorDia, frente_al_resto: frenteAlResto, clasificacion, sparkline_titles });
+        const svgSpark = card.querySelector('svg.epx-spark');
+        const ariaSpark = svgSpark ? (svgSpark.getAttribute('aria-label') || '') : '';
+        const empEl = card.querySelector('td.epx-rank-emp-c, .ps.epx-rank-empm, [data-empresa]');
+        const empresa = limpiar(empEl ? empEl.textContent : '');
+        items.push({ nombre, horas_por_dia: horasPorDia, frente_al_resto: frenteAlResto, clasificacion, sparkline_titles, aria: ariaSpark, empresa });
       });
     }
     return items;
@@ -162,7 +176,7 @@ function parsearRectTitle(title, anioReferencia) {
   const mesStr = matchFecha[2].toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').slice(0, 3);
   const mes = MESES2[mesStr];
   if (!mes) return null;
-  const horasNumStr = horasTexto.replace(/[^\\d.,]/g, '').replace(',', '.');
+  const horasNumStr = horasTexto.replace(/[^\d.,]/g, '').replace(',', '.');
   const horas = parseFloat(horasNumStr) || 0.0;
   return { fecha: `${anioReferencia}-${String(mes).padStart(2,'0')}-${String(dia).padStart(2,'0')}`, horas: Number(horas.toFixed(2)) };
 }
@@ -195,15 +209,28 @@ function ajustarAnioVentana(fecha, hoy) {
   return `${Number(anio) - 1}-${mes}-${dia}`;
 }
 
-function prepararFilasRanking(items, vista, medida, anioReferencia, hoy, columnaHoras = 'horas_del_dia') {
+function parsearAriaSparkline(aria) {
+  if (!aria || typeof aria !== 'string') return { total: null, mejor: null, dias: null };
+  const mTotal = aria.match(/:\s*([\d.,]+)\s*h en total/);
+  const mMejor = aria.match(/mejor d[ií]a\s+([\d.,]+)\s*h/);
+  const mDias = aria.match(/^\s*(\d+)\s*d[ií]as/);
+  const num = (m) => (m ? parseFloat(m[1].replace(',', '.')) : null);
+  return { total: num(mTotal), mejor: num(mMejor), dias: mDias ? parseInt(mDias[1], 10) : null };
+}
+
+function prepararFilasRanking(items, vista, medida, anioReferencia, hoy, columnaHoras = 'horas_del_dia', conMetricas = false, empresaIdMap = null) {
   const filas = [];
   const vistas = new Set();
   for (const item of items) {
     const nombre = (item.nombre || '').replace(/^\d+\.\s*/, '').trim();
     if (!nombre) continue;
+    if (/^\d+$/.test(nombre)) continue;
+    if (/asesor/i.test(nombre)) continue;
     const horasPorDia = (item.horas_por_dia || '').trim() || null;
     const frenteAlResto = (item.frente_al_resto || '').trim() || null;
     const clasificacion = (item.clasificacion || '').trim() || null;
+    const empresa = (item.empresa || '').trim() || null;
+    const empresaId = (empresa && empresaIdMap && empresaIdMap.has(empresa)) ? empresaIdMap.get(empresa) : null;
     const dias = [];
     for (const title of (item.sparkline_titles || [])) {
       const parsedImg = parsearImgAlt(title, anioReferencia);
@@ -216,12 +243,42 @@ function prepararFilasRanking(items, vista, medida, anioReferencia, hoy, columna
       }
     }
     if (dias.length === 0) continue;
+
+    const suma = dias.reduce((acc, d) => acc + d.horas, 0);
+    const promedio = dias.length ? suma / dias.length : 0;
+    const conProduccion = dias.filter(d => d.horas > 0).length;
+    let mejorCalculado = 0;
+    let mejorFecha = null;
+    for (const d of dias) {
+      if (d.horas > mejorCalculado) { mejorCalculado = d.horas; mejorFecha = d.fecha; }
+    }
+    const aria = parsearAriaSparkline(item.aria);
+    const totalHoras = aria.total !== null ? aria.total : Number(suma.toFixed(2));
+    const mejorHoras = aria.mejor !== null ? aria.mejor : mejorCalculado;
+    if (aria.mejor !== null && mejorFecha === null) {
+      // fallback: fecha del maximo calculado
+      for (const d of dias) { if (d.horas === mejorCalculado && mejorCalculado > 0) { mejorFecha = d.fecha; break; } }
+    }
+    const periodoDias = aria.dias || dias.length;
+    const periodoTotal = aria.total !== null ? aria.total : Number(suma.toFixed(2));
+
     for (const dia of dias) {
       const clave = `${dia.fecha}_${nombre.toLowerCase()}_${vista}_${medida}`;
       if (vistas.has(clave)) continue;
       vistas.add(clave);
       const fila = { fecha: dia.fecha, nombre, horas_por_dia: horasPorDia, frente_al_resto: frenteAlResto, clasificacion };
       fila[columnaHoras] = dia.horas;
+      if (empresa) fila.empresa = empresa;
+      if (empresaId) fila.empresa_id = empresaId;
+      if (conMetricas) {
+        fila.total_horas = Number(totalHoras.toFixed ? totalHoras.toFixed(2) : totalHoras);
+        fila.promedio_14d = Number(promedio.toFixed(2));
+        fila.mejor_dia_horas = Number(mejorHoras.toFixed ? mejorHoras.toFixed(2) : mejorHoras);
+        fila.mejor_dia_fecha = mejorFecha;
+        fila.dias_con_produccion = conProduccion;
+        fila.periodo_dias = periodoDias;
+        fila.periodo_total_horas = Number(periodoTotal.toFixed ? periodoTotal.toFixed(2) : periodoTotal);
+      }
       filas.push(fila);
     }
   }
@@ -477,7 +534,7 @@ async function procesarEquipo(page) {
 
   console.log(`→ Escribiendo ${filasRechazadas.length} registros de rechazadas en "daily_podio" (fecha ${hoy})...`);
   const resRechazadas = await upsertPorLotes('daily_podio', filasRechazadas, 'fecha,nombre');
-  console.log(`   ✅ ${resRechazadas.escritas} escritas | ${resRechazadas.errores} con error`);
+  console.log(`   ✅ ${resRechazadas.escritos} escritas | ${resRechazadas.errores} con error`);
 
   return { escritos, errores, cambiosSupervisor: 0, rechazadas: resRechazadas };
 }
@@ -535,6 +592,25 @@ async function procesarComercios(page, hoy, anioReferencia) {
   await page.waitForSelector('button:has-text("Su gente directa"), button:has-text("Gente de sus empresas")', { timeout: 30000 }).catch(() => {});
   await page.waitForTimeout(1500);
 
+  // Asegurar vista "Gente de sus empresas" para leer el dropdown de IDs de negocio.
+  await clickRankingButton(page, VISTA_BTN.empresa);
+
+  // Mapeo nombre de empresa -> ID (UUID) desde el dropdown de EmpowerLink.
+  const empresaIdMap = new Map();
+  try {
+    const opciones = await page.evaluate(() => {
+      const sel = document.querySelector('select[onchange*="epxRankEmp"]');
+      if (!sel) return [];
+      return Array.from(sel.options).map(o => ({ id: (o.value || '').trim(), name: (o.textContent || '').trim() }));
+    });
+    for (const o of opciones || []) {
+      if (o.id && o.name) empresaIdMap.set(o.name, o.id);
+    }
+    console.log(`   Empresas con ID: ${empresaIdMap.size}`);
+  } catch (e) {
+    console.warn('   ⚠️ No se pudo leer el mapa de IDs de empresa:', e.message);
+  }
+
   const combinaciones = [
     { vista: 'empresa', medida: 'prod', tabla: 'podio_comercios', conflict: 'fecha,nombre,vista,medida' },
     { vista: 'empresa', medida: 'apr', tabla: 'podio_comercios', conflict: 'fecha,nombre,vista,medida' },
@@ -550,7 +626,7 @@ async function procesarComercios(page, hoy, anioReferencia) {
     const items = await extraerRanking(page);
     console.log(`   Personas encontradas: ${items.length}`);
     if (items.length === 0) { console.warn(`   ⚠️ No se encontraron personas para ${comb.vista}/${comb.medida}.`); continue; }
-    const filas = prepararFilasRanking(items, comb.vista, comb.medida, anioReferencia, hoy);
+    const filas = prepararFilasRanking(items, comb.vista, comb.medida, anioReferencia, hoy, 'horas_del_dia', true, empresaIdMap);
     console.log(`   Filas diarias a escribir: ${filas.length}`);
     if (filas.length === 0) { console.warn(`   ⚠️ No se generaron filas válidas.`); continue; }
     const filasConVistaMedida = filas.map(f => ({ ...f, vista: comb.vista, medida: comb.medida }));
@@ -583,6 +659,104 @@ async function procesarCalidad(page) {
 
   const resultado = await upsertPorLotes('empowerlink_calidad', fichas, 'data_id');
   return resultado;
+}
+
+function sumarDiasCaracas(fechaYYYYMMDD, dias) {
+  const [anio, mes, dia] = fechaYYYYMMDD.split('-').map(Number);
+  const fecha = new Date(Date.UTC(anio, mes - 1, dia));
+  fecha.setUTCDate(fecha.getUTCDate() + dias);
+  const y = fecha.getUTCFullYear();
+  const m = String(fecha.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(fecha.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+async function actualizarEstadoProduccion(hoy) {
+  console.log('\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
+  console.log('🟢 ESTADO POR PRODUCCIÓN → equipo_empowerlink.estado');
+  console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
+
+  const fechaHoy = hoy; // YYYY-MM-DD (America/Caracas)
+  const fechaDesde = sumarDiasCaracas(fechaHoy, -6);
+
+  // Quiénes produjeron hoy (horas_del_dia > 0) → estado = 'activo'
+  const { data: productoresHoy, error: errHoy } = await supabase
+    .from('daily_podio')
+    .select('nombre')
+    .eq('fecha', fechaHoy)
+    .gt('horas_del_dia', 0);
+
+  if (errHoy) {
+    console.warn(`⚠️ No se pudo consultar producción de hoy: ${errHoy.message}`);
+    return { activos: 0, inactivos: 0, escritos: 0, errores: 1 };
+  }
+
+  const nombresActivos = new Set((productoresHoy || []).map((r) => r.nombre));
+
+  // Suma de horas producidas en la ventana de 7 días (incluye hoy)
+  const { data: ventana, error: errVen } = await supabase
+    .from('daily_podio')
+    .select('nombre, horas_del_dia')
+    .gte('fecha', fechaDesde)
+    .lte('fecha', fechaHoy);
+
+  if (errVen) {
+    console.warn(`⚠️ No se pudo consultar la ventana de 7 días: ${errVen.message}`);
+    return { activos: 0, inactivos: 0, escritos: 0, errores: 1 };
+  }
+
+  const sumaHoras7d = new Map();
+  for (const fila of (ventana || [])) {
+    const horas = parseFloat(String(fila.horas_del_dia ?? 0).replace(',', '.')) || 0;
+    sumaHoras7d.set(fila.nombre, (sumaHoras7d.get(fila.nombre) || 0) + horas);
+  }
+
+  // Miembros del equipo a evaluar
+  const { data: equipo, error: errEq } = await supabase
+    .from('equipo_empowerlink')
+    .select('nombre');
+
+  if (errEq) {
+    console.warn(`⚠️ No se pudo leer equipo_empowerlink: ${errEq.message}`);
+    return { activos: 0, inactivos: 0, escritos: 0, errores: 1 };
+  }
+
+  const filasActivo = [];
+  const filasInactivo = [];
+  for (const miembro of (equipo || [])) {
+    const nombre = miembro.nombre;
+    if (!nombre) continue;
+    if (nombresActivos.has(nombre)) {
+      filasActivo.push(nombre);
+    } else if ((sumaHoras7d.get(nombre) || 0) === 0) {
+      filasInactivo.push(nombre);
+    }
+  }
+
+  const escribirEstado = async (filas, estado) => {
+    let escritos = 0, errores = 0;
+    for (let i = 0; i < filas.length; i += TAMANO_LOTE) {
+      const lote = filas.slice(i, i + TAMANO_LOTE).map((nombre) => ({ nombre, estado }));
+      const { error } = await supabase.from('equipo_empowerlink').upsert(lote, { onConflict: 'nombre' });
+      if (!error) { escritos += lote.length; continue; }
+      errores += lote.length;
+      console.warn(`⚠️ Lote estado="${estado}" falló: ${error.message}`);
+    }
+    return { escritos, errores };
+  };
+
+  const resActivo = await escribirEstado(filasActivo, 'activo');
+  const resInactivo = await escribirEstado(filasInactivo, 'inactivo');
+
+  console.log(`   → activo: ${filasActivo.length} (escritas ${resActivo.escritos}, errores ${resActivo.errores})`);
+  console.log(`   → inactivo: ${filasInactivo.length} (escritas ${resInactivo.escritos}, errores ${resInactivo.errores})`);
+
+  return {
+    activos: filasActivo.length,
+    inactivos: filasInactivo.length,
+    escritos: resActivo.escritos + resInactivo.escritos,
+    errores: resActivo.errores + resInactivo.errores,
+  };
 }
 
 async function tomarSnapshot() {
@@ -638,6 +812,7 @@ async function run() {
     resumen.calidad = await procesarCalidad(page);
     resumen.equipo = await procesarEquipo(page);
     resumen.snapshot = await tomarSnapshot();
+    resumen.estado = await actualizarEstadoProduccion(hoy);
 
     console.log('\n╔══════════════════════════════════════════╗');
     console.log('║           RESUMEN DEL SCRAPER             ║');
@@ -649,6 +824,8 @@ async function run() {
     console.log(`║ Comercios:        ${(resumen.comercios.escritas ?? 0).toString().padEnd(10)} escritas | ${(resumen.comercios.errores ?? 0).toString().padStart(3)} errores ║`);
     console.log(`║ Calidad:          ${(resumen.calidad.escritos ?? 0).toString().padEnd(10)} escritas | ${(resumen.calidad.errores ?? 0).toString().padStart(3)} errores ║`);
     console.log(`║ Snapshot:         ${(resumen.snapshot.escritos ?? 0).toString().padEnd(10)} escritas | ${(resumen.snapshot.errores ?? 0).toString().padStart(3)} errores ║`);
+    console.log(`║ Estado (activo):  ${(resumen.estado.activos ?? 0).toString().padEnd(10)} miembros ║`);
+    console.log(`║ Estado (inactivo):${(resumen.estado.inactivos ?? 0).toString().padStart(10)} miembros ║`);
     console.log('╚═══════════════════════════════════════════╝');
     console.log('\n✅ Scraper unificado completado.');
   } catch (error) {
@@ -678,6 +855,8 @@ module.exports = {
   procesarComercios,
   procesarCalidad,
   tomarSnapshot,
+  actualizarEstadoProduccion,
+  sumarDiasCaracas,
   upsertPorLotes,
   extraerRanking,
 };
