@@ -24,6 +24,12 @@ const TAMANO_LOTE = 200;
 
 const MESES = { ene:1, feb:2, mar:3, abr:4, may:5, jun:6, jul:7, ago:8, sep:9, oct:10, nov:11, dic:12 };
 
+function getAsesorPrefix() {
+  const email = process.env.EMPOWER_EMAIL || '';
+  const match = email.match(/^([^@]+)@/);
+  return match ? match[1] : 'contacto';
+}
+
 function hoyCaracas(ahora = new Date()) {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Caracas', year: 'numeric', month: '2-digit', day: '2-digit' }).format(ahora);
 }
@@ -526,6 +532,8 @@ async function procesarEquipo(page) {
 
   // ── Escribir rechazadas diarias en daily_podio ──
   const hoy = hoyCaracas();
+  const asesor = getAsesorPrefix();
+  const runId = `run_${hoy}`;
   const filasRechazadas = unicas.map(f => ({
     fecha: hoy,
     nombre: f.nombre,
@@ -535,6 +543,25 @@ async function procesarEquipo(page) {
   console.log(`→ Escribiendo ${filasRechazadas.length} registros de rechazadas en "daily_podio" (fecha ${hoy})...`);
   const resRechazadas = await upsertPorLotes('daily_podio', filasRechazadas, 'fecha,nombre');
   console.log(`   ✅ ${resRechazadas.escritos} escritas | ${resRechazadas.errores} con error`);
+
+  // ── Escribir a asesores_comerciales (row_type persona) ──
+  const filasAsesoresPersona = unicas.map(f => ({
+    dedupe_key: `persona:${asesor}:${f.nombre}`,
+    scraped_at: new Date().toISOString(),
+    run_id,
+    row_type: 'persona',
+    asesor,
+    nombre: f.nombre,
+    horas_rechazadas: parseFloat(String(f.no_aprobadas || 0).replace(',', '.')) || null,
+    horas_en_espera: parseFloat(String(f.en_espera_qc || 0).replace(',', '.')) || null,
+    falta_capacitacion: f.que_falta && /capacitaci/i.test(f.que_falta),
+    falta_examen: f.que_falta && /examen/i.test(f.que_falta),
+    falta_firma: f.que_falta && /firma/i.test(f.que_falta),
+    falta_datos_bancarios: f.que_falta && /bancar/i.test(f.que_falta),
+    payload: null,
+  }));
+  const resAsesoresPersona = await upsertPorLotes('asesores_comerciales', filasAsesoresPersona, 'dedupe_key');
+  console.log(`   ✅ ${resAsesoresPersona.escritos} escritas en "asesores_comerciales" (persona) | ${resAsesoresPersona.errores} errores`);
 
   return { escritos, errores, cambiosSupervisor: 0, rechazadas: resRechazadas };
 }
@@ -611,6 +638,10 @@ async function procesarComercios(page, hoy, anioReferencia) {
     console.warn('   ⚠️ No se pudo leer el mapa de IDs de empresa:', e.message);
   }
 
+  const asesor = getAsesorPrefix();
+  const runId = `run_${hoy}`;
+  const datosAsesores = new Map(); // fecha -> { horas, personas: Set }
+
   const combinaciones = [
     { vista: 'empresa', medida: 'prod', tabla: 'podio_comercios', conflict: 'fecha,nombre,vista,medida' },
     { vista: 'empresa', medida: 'apr', tabla: 'podio_comercios', conflict: 'fecha,nombre,vista,medida' },
@@ -634,6 +665,39 @@ async function procesarComercios(page, hoy, anioReferencia) {
     totalEscritos += resultado.escritos;
     totalErrores += resultado.errores;
     console.log(`   ✅ ${resultado.escritos} escritas | ${resultado.errores} con error en "${comb.tabla}"`);
+
+    // Acumular para asesores_comerciales (row_type diario)
+    for (const f of filas) {
+      if (!f.fecha) continue;
+      if (!datosAsesores.has(f.fecha)) {
+        datosAsesores.set(f.fecha, { horas: 0, personas: new Set() });
+      }
+      const d = datosAsesores.get(f.fecha);
+      d.horas += (f.horas_del_dia || 0);
+      if (f.nombre) d.personas.add(f.nombre);
+    }
+  }
+
+  // Escribir a asesores_comerciales (row_type diario) — idempotente por dedupe_key
+  if (datosAsesores.size > 0) {
+    const filasAsesores = [];
+    for (const [fecha, d] of datosAsesores) {
+      filasAsesores.push({
+        dedupe_key: `diario:${asesor}:${fecha}`,
+        scraped_at: new Date().toISOString(),
+        run_id,
+        row_type: 'diario',
+        asesor,
+        fecha,
+        horas: Number(d.horas.toFixed(2)),
+        horas_aprobadas: null,
+        personas: d.personas.size,
+        empresa_nombre: null,
+        payload: null,
+      });
+    }
+    const resultado = await upsertPorLotes('asesores_comerciales', filasAsesores, 'dedupe_key');
+    console.log(`   ✅ ${resultado.escritos} escritas en "asesores_comerciales" (diario) | ${resultado.errores} errores`);
   }
 
   return { escritas: totalEscritos, errores: totalErrores };
