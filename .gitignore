@@ -13,3 +13,10 @@ npm-debug.log*
 Thumbs.db
 # Salidas de comandos redirected (PowerShell usa _*.out)
 _*.out
+
+# Capturas y volcados de la verificacion en vivo de la pagina del podio
+live_podio*.png
+live_podio_texto.json
+
+# Evidencia de diagnostico (volcados de definiciones SQL)
+*_actual.sql
