@@ -106,6 +106,60 @@ function claveComparacion(nombre) {
     .toLowerCase();
 }
 
+/**
+ * Una fila de la RPC `partner_ranking_de_mi_gente` para una persona.
+ * @typedef {Object} FilaPersona
+ * @property {string} nombre
+ * @property {number} horas
+ * @property {string|null} primer_dia
+ * @property {string|null} ultimo_dia
+ * @property {number[]} serie_horas
+ */
+
+/**
+ * De las filas que trae la RPC, se queda con UNA por persona: la que tiene
+ * informacion.
+ *
+ * La RPC puede devolver VARIAS filas con el mismo nombre (vinculos o empresas
+ * distintas de la misma persona). Cuando eso pasa, la fila con datos y la fila
+ * vacia compiten por la misma clave `fecha|nombre` y, como la vacia suele
+ * venir despues, la persona se queda con CERO en todos los dias.
+ *
+ * Casos reales del portal: "Lina Cabral" (12,02 h en la semana del 27) y
+ * "Yannelys Yamali Montilla" perdian su produccion entera; "Kevin Eduardo
+ * Ledezma Ortega" tenia dos filas vacias.
+ *
+ * Regla: gana la fila con horas; si ambas tienen horas, la que llega mas
+ * tarde (`ultimo_dia`).
+ *
+ * @param {FilaPersona[]} filas
+ * @returns {FilaPersona[]} una fila por nombre
+ */
+function deduplicarPersonas(filas) {
+  const porNombre = new Map();
+  const tieneDatos = (f) =>
+    (Number(f.horas) || 0) > 0 ||
+    !!f.ultimo_dia ||
+    (f.serie_horas || []).some((v) => Number(v) > 0);
+
+  for (const f of filas || []) {
+    if (!f || !f.nombre) continue;
+    const clave = normalizarNombre(f.nombre);
+    const previo = porNombre.get(clave);
+    if (!previo) {
+      porNombre.set(clave, f);
+      continue;
+    }
+    if (tieneDatos(f) && !tieneDatos(previo)) porNombre.set(clave, f);
+    else if (tieneDatos(f) && tieneDatos(previo)) {
+      const hastaF = String(f.ultimo_dia || '');
+      const hastaPrevio = String(previo.ultimo_dia || '');
+      if (hastaF > hastaPrevio) porNombre.set(clave, f);
+    }
+  }
+  return [...porNombre.values()];
+}
+
 // --- Limites de semana -------------------------------------------------------
 // La semana ABRE el domingo a las 8:01 PM Venezuela y CIERRA el domingo
 // siguiente a las 8:00 PM Venezuela (167h59m; 8 PM Caracas = 00:00 UTC).
@@ -203,6 +257,7 @@ module.exports = {
   esFechaValida,
   normalizarNombre,
   claveComparacion,
+  deduplicarPersonas,
   domingoCierre,
   domingoApertura,
   rangoSemana,

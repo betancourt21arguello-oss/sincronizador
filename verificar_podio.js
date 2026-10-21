@@ -16,7 +16,7 @@
 require('dotenv').config();
 const { createClient } = require('@supabase/supabase-js');
 const { chromium } = require('playwright');
-const { rangoSemana, sumarDias, normalizarNombre } = require('./podio_comun');
+const { rangoSemana, sumarDias, normalizarNombre, deduplicarPersonas } = require('./podio_comun');
 
 const PORTAL_URL = process.env.EMPOWER_SUPABASE_URL || 'https://hslkvkczkmewxzipyxdc.supabase.co';
 const PORTAL_REF = process.env.EMPOWER_SUPABASE_REF || 'hslkvkczkmewxzipyxdc';
@@ -174,8 +174,12 @@ async function compararConRpc(supabase) {
     );
 
     // Reconstruir la ventana desde la serie de la RPC.
+    // La RPC puede devolver varias filas con el mismo nombre (vinculos o
+    // empresas distintas): si se toma la ultima, la fila vacia pisa la que
+    // tiene datos y la comparacion da "todo igual" sobre ceros que no son
+    // los del portal. Se queda una fila por persona: la que tiene informacion.
     const esperados = new Map();
-    for (const p of rpc || []) {
+    for (const p of deduplicarPersonas(rpc || [])) {
       const nombre = normalizarNombre(p.nombre);
       const s = p.serie_horas || [];
       for (let i = 0; i < s.length; i++) {
@@ -195,18 +199,33 @@ async function compararConRpc(supabase) {
     let iguales = 0;
     let distintas = 0;
     const ejemplos = [];
+    // Las celdas que la RPC trae y daily_podio no, NO se pueden descartar en
+    // silencio: si el scraper deja de cubrir a alguien o un dia, la
+    // comparacion seguiria diciendo "0 diferencias" y el fallo pasaria
+    // desapercibido. Se cuentan y se enseñan.
+    const noCubiertas = [];
     for (const [k, v] of esperados) {
       const g = mapa.get(k);
-      if (g === undefined) continue; // fuera de lo que cubrio el scraper
+      if (g === undefined) {
+        noCubiertas.push(k);
+        continue;
+      }
       if (Math.abs(g - v) <= 0.01) iguales++;
       else {
         distintas++;
         if (ejemplos.length < 10) ejemplos.push(`${k}: RPC ${v} vs guardado ${g}`);
       }
     }
+    // Y al reves: filas que guardamos y la RPC ya no tiene.
+    const sobrantes = [...mapa.keys()].filter((k) => !esperados.has(k));
+
     console.log(`  celdas comparadas: ${iguales + distintas} | iguales: ${iguales} | diferentes: ${distintas}`);
+    console.log(`  celdas de la RPC SIN fila en daily_podio: ${noCubiertas.length}`);
+    noCubiertas.slice(0, 10).forEach((k) => console.log(`    sin cubrir: ${k}`));
+    console.log(`  filas en daily_podio que la RPC ya no tiene: ${sobrantes.length}`);
+    sobrantes.slice(0, 10).forEach((k) => console.log(`    sobrante: ${k}`));
     ejemplos.forEach((e) => console.log(`    ${e}`));
-    return { iguales, distintas };
+    return { iguales, distintas, noCubiertas: noCubiertas.length, sobrantes: sobrantes.length };
   } finally {
     await browser.close();
   }
@@ -215,8 +234,11 @@ async function compararConRpc(supabase) {
 async function main() {
   const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_KEY);
   const r = await compararReferencia(supabase);
-  if (!process.argv.includes('--rapido')) await compararConRpc(supabase);
-  process.exitCode = r.ok === r.total ? 0 : 1;
+  let rpc = { noCubiertas: 0, sobrantes: 0 };
+  if (!process.argv.includes('--rapido')) rpc = await compararConRpc(supabase);
+  // El codigo de salida tambien depende de lo que la RPC tiene y nosotros no:
+  // una celda sin cubrir es un hueco del scraper, no un detalle menor.
+  process.exitCode = r.ok === r.total && !rpc.noCubiertas ? 0 : 1;
 }
 
 if (require.main === module) {

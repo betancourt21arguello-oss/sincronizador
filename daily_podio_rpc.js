@@ -32,6 +32,7 @@
 require('dotenv').config();
 const { createClient } = require('@supabase/supabase-js');
 const { chromium } = require('playwright');
+const { deduplicarPersonas } = require('./podio_comun');
 
 const SUPABASE_URL = process.env.SUPABASE_URL || '';
 const SUPABASE_KEY = process.env.SUPABASE_KEY || '';
@@ -230,7 +231,7 @@ async function traerRango(page, token, desde, total) {
       continue;
     }
 
-    for (const f of r.data || []) {
+    for (const f of deduplicarPersonas(r.data || [])) {
       const s = f.serie_horas || [];
       const sa = f.serie_aprobadas || [];
       for (let i = 0; i < s.length; i++) {
