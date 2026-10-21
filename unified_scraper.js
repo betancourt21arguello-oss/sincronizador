@@ -834,6 +834,7 @@ async function procesarRanking(page, hoy, anioReferencia) {
 
   let totalEscritos = 0;
   let totalErrores = 0;
+  const fechasEscritas = new Set();
 
   for (const comb of combinaciones) {
     console.log(`\n▶ Vista: ${comb.vista} | Medida: ${comb.medida} → Tabla: ${comb.tabla}`);
@@ -845,13 +846,14 @@ async function procesarRanking(page, hoy, anioReferencia) {
     const filas = prepararFilasRanking(items, comb.vista, comb.medida, anioReferencia, hoy, comb.columnaHoras);
     console.log(`   Filas diarias a escribir: ${filas.length}`);
     if (filas.length === 0) { console.warn(`   ⚠️ No se generaron filas válidas.`); continue; }
+    for (const f of filas) fechasEscritas.add(f.fecha);
     const resultado = await upsertPorLotes(comb.tabla, filas, comb.conflict);
     totalEscritos += resultado.escritos;
     totalErrores += resultado.errores;
     console.log(`   ✅ ${resultado.escritos} escritas | ${resultado.errores} con error en "${comb.tabla}"`);
   }
 
-  return { escritas: totalEscritos, errores: totalErrores };
+  return { escritas: totalEscritos, errores: totalErrores, fechas: [...fechasEscritas] };
 }
 
 async function procesarComercios(page, hoy, anioReferencia) {
@@ -1112,6 +1114,57 @@ async function tomarSnapshot() {
   return resultado;
 }
 
+/**
+ * Recalcula la tabla de rachas semanales (podio_semanal) y las medianas por
+ * dia (daily_podio).
+ *
+ * POR QUE HACE FALTA AQUI
+ *
+ * La pagina https://bypsolutionsbpo.com/aitrainer/podio/ lee las rachas de
+ * get_podio_semanal(), que sale de la tabla podio_semanal. Esa tabla solo se
+ * actualiza si alguien llama a la RPC podio_calcular_semanal(): el scraper
+ * unificado escribia en daily_podio pero NUNCA la llamaba, asi que la tabla se
+ * quedaba congelada en el ultimo calculo que funciono (seis dias de atraso,
+ * con 269,9 h donde el daily real tenia 952,8 h).
+ *
+ * La semana del podio va del DOMINGO de apertura al DOMINGO de cierre, ocho
+ * dias de calendario, y un domingo cierra su propia semana y abre la
+ * siguiente: por eso un domingo produce DOS cierres.
+ *
+ * @param {string[]} fechas fechas (YYYY-MM-DD) que se escribieron
+ */
+async function recalcularRachas(fechas) {
+  console.log('\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
+  console.log('🧮 RECÁLCULO → rachas semanales + medianas por día');
+  console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
+
+  const cierres = new Set();
+  for (const fecha of fechas || []) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(fecha)) continue;
+    const [a, m, d] = fecha.split('-').map(Number);
+    const dow = new Date(Date.UTC(a, m - 1, d)).getUTCDay(); // 0 = domingo
+    cierres.add(sumarDiasCaracas(fecha, (7 - dow) % 7));
+    if (dow === 0) cierres.add(sumarDiasCaracas(fecha, 7));
+  }
+  const semanas = [...cierres].sort();
+  if (!semanas.length) {
+    console.log('   Sin fechas que recalcular.');
+    return { semanas: 0, error: null };
+  }
+
+  // Medianas y ranking por dia (columnas que la 0053 dejo vacias).
+  const { error: errMed } = await supabase.rpc('podio_recalcular', { p_fechas: fechas });
+  if (errMed) console.warn(`⚠️ podio_recalcular: ${errMed.message}`);
+
+  const { data, error } = await supabase.rpc('podio_calcular_semanal', { p_semanas: semanas });
+  if (error) {
+    console.warn(`⚠️ podio_calcular_semanal: ${error.message}`);
+    return { semanas: 0, error: error.message };
+  }
+  console.log(`   ✅ ${(data || []).length} semana(s) recalculada(s): ${semanas.join(', ')}`);
+  return { semanas: (data || []).length, error: null };
+}
+
 async function run() {
   const hoy = hoyCaracas();
   const anioReferencia = new Date().getFullYear();
@@ -1132,6 +1185,12 @@ async function run() {
     resumen.equipo = await procesarEquipo(page);
     resumen.snapshot = await tomarSnapshot();
     resumen.estado = await actualizarEstadoProduccion(hoy);
+    // Las rachas semanales salen de otra tabla: sin esto, la pagina muestra
+    // semanas congeladas (ver recalcularRachas).
+    resumen.rachas = await recalcularRachas([
+      hoy,
+      ...(resumen.ranking && resumen.ranking.fechas ? resumen.ranking.fechas : []),
+    ]);
 
     console.log('\n╔══════════════════════════════════════════╗');
     console.log('║           RESUMEN DEL SCRAPER             ║');
@@ -1145,6 +1204,7 @@ async function run() {
     console.log(`║ Snapshot:         ${(resumen.snapshot.escritos ?? 0).toString().padEnd(10)} escritas | ${(resumen.snapshot.errores ?? 0).toString().padStart(3)} errores ║`);
     console.log(`║ Estado (activo):  ${(resumen.estado.activos ?? 0).toString().padEnd(10)} miembros ║`);
     console.log(`║ Estado (inactivo):${(resumen.estado.inactivos ?? 0).toString().padStart(10)} miembros ║`);
+    if (resumen.rachas) console.log(`║ Rachas semanales: ${(resumen.rachas.semanas ?? 0).toString().padEnd(10)} recalculadas ║`);
     console.log('╚═══════════════════════════════════════════╝');
     console.log('\n✅ Scraper unificado completado.');
   } catch (error) {
@@ -1175,6 +1235,7 @@ module.exports = {
   procesarCalidad,
   tomarSnapshot,
   actualizarEstadoProduccion,
+  recalcularRachas,
   sumarDiasCaracas,
   upsertPorLotes,
   extraerRanking,
