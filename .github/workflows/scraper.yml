@@ -35,6 +35,9 @@ jobs:
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
           EMPOWER_EMAIL: ${{ secrets.EMPOWER_EMAIL }}
           EMPOWER_PASS: ${{ secrets.EMPOWER_PASS }}
+          # Clave con la que se escribe en "asesores_comerciales". Si falta, el
+          # scraper la deduce de la identidad ya registrada en esa tabla.
+          ASESOR_ALIAS: ${{ secrets.ASESOR_ALIAS }}
         run: node unified_scraper.js
 
       - name: Resumir resultado

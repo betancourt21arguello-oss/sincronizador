@@ -43,6 +43,7 @@ git push -u origin main
 | `SUPABASE_KEY`    | Tu Service Role Key o anon key de Supabase |
 | `EMPOWER_EMAIL`   | Tu correo de EmpowerLink (`daniandre633@gmail.com`) |
 | `EMPOWER_PASS`    | Tu contraseña de EmpowerLink |
+| `ASESOR_ALIAS`    | Opcional. Clave del asesor en `asesores_comerciales` (ej. `frank`). Si no se define, el scraper la deduce de la identidad ya registrada en esa tabla |
 
 3. Repite el proceso para los 4 secrets.
 

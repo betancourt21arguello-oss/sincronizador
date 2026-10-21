@@ -24,10 +24,147 @@ const TAMANO_LOTE = 200;
 
 const MESES = { ene:1, feb:2, mar:3, abr:4, may:5, jun:6, jul:7, ago:8, sep:9, oct:10, nov:11, dic:12 };
 
-function getAsesorPrefix() {
-  const email = process.env.EMPOWER_EMAIL || '';
-  const match = email.match(/^([^@]+)@/);
-  return match ? match[1] : 'contacto';
+// =============================================================================
+// Identidad del asesor
+// =============================================================================
+//
+// El login al portal se hace con un buzón compartido (contacto@...), pero los
+// datos que ya están en "asesores_comerciales" pertenecen al asesor "frank".
+// Si cada corrida escribe con una clave distinta, los datos se parten en dos
+// namespaces que el dashboard no vuelve a juntar. Por eso la clave NO se saca
+// del correo: se resuelve contra la identidad ya registrada en la base.
+
+/** Normaliza un nombre para comparar: sin acentos, sin mayúsculas, sin signos. */
+function normalizarClave(t = '') {
+  return String(t ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+/** Distancia de Levenshtein, para tolerar erratas en los nombres del portal. */
+function distanciaLevenshtein(a, b) {
+  if (a === b) return 0;
+  if (!a.length) return b.length;
+  if (!b.length) return a.length;
+  let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    const fila = [i];
+    for (let j = 1; j <= b.length; j++) {
+      const costo = a[i - 1] === b[j - 1] ? 0 : 1;
+      fila[j] = Math.min(fila[j - 1] + 1, prev[j] + 1, prev[j - 1] + costo);
+    }
+    prev = fila;
+  }
+  return prev[b.length];
+}
+
+/** Convierte "1,5" / "1.5" en número; null cuando no hay nada que interpretar. */
+function aNumero(valor) {
+  if (valor === null || valor === undefined) return null;
+  const texto = String(valor).trim().replace(/\s/g, '').replace(',', '.');
+  if (texto === '') return null;
+  const n = Number(texto);
+  return Number.isFinite(n) ? n : null;
+}
+
+/** Identificador de corrida, con el formato que ya usa la tabla. */
+function generarRunId(ahora = new Date()) {
+  return `run_${ahora.toISOString().replace(/:/g, '-')}`;
+}
+
+/**
+ * Resuelve con qué asesor se escribe en "asesores_comerciales" y con qué datos
+ * de identidad (correo, nombre, uid y empresa) para que las filas nuevas sean
+ * del mismo asesor que las que ya hay.
+ *
+ * Orden de resolución:
+ *   1. ASESOR_ALIAS (variable de entorno): manda sobre todo lo demás.
+ *   2. La identidad ya registrada cuyo correo es el del login.
+ *   3. Si la tabla tiene un único asesor, se reutiliza su identidad.
+ *   4. Último recurso: el prefijo del correo de login.
+ */
+async function resolverAsesor() {
+  const { data: filas } = await supabase
+    .from('asesores_comerciales')
+    .select('asesor,asesor_email,asesor_nombre,asesor_uid,empresa_nombre')
+    .limit(1000);
+
+  const identidades = new Map();
+  for (const f of filas || []) {
+    if (!f.asesor) continue;
+    const previo = identidades.get(f.asesor) || {};
+    identidades.set(f.asesor, {
+      asesor: f.asesor,
+      email: f.asesor_email || previo.email || null,
+      nombre: f.asesor_nombre || previo.nombre || null,
+      uid: f.asesor_uid || previo.uid || null,
+      empresa: f.empresa_nombre || previo.empresa || null,
+    });
+  }
+
+  const alias = (process.env.ASESOR_ALIAS || '').trim();
+  if (alias) {
+    const base = identidades.get(alias) || {};
+    return {
+      asesor: alias,
+      email: base.email || process.env.ASESOR_EMAIL || null,
+      nombre: base.nombre || process.env.ASESOR_NOMBRE || null,
+      uid: base.uid || process.env.ASESOR_UID || null,
+      empresa: base.empresa || process.env.ASESOR_EMPRESA || null,
+    };
+  }
+
+  const emailLogin = (process.env.EMPOWER_EMAIL || '').trim().toLowerCase();
+  for (const meta of identidades.values()) {
+    if (meta.email && meta.email.trim().toLowerCase() === emailLogin) return meta;
+  }
+
+  if (identidades.size === 1) return [...identidades.values()][0];
+
+  const prefijo = (process.env.EMPOWER_EMAIL || '').split('@')[0].trim() || 'contacto';
+  return { asesor: prefijo, email: process.env.EMPOWER_EMAIL || null, nombre: null, uid: null, empresa: null };
+}
+
+/**
+ * Mapa de "nombre de supervisor" -> id de recruiter.
+ *
+ * El portal muestra el nombre corto del supervisor ("Carian Silvera",
+ * "Francisco Campos") y `recruiters.full_name` es el nombre largo
+ * ("Carian Carolina Silvera Reyes"). Comparar sólo con full_name dejaba
+ * `suppervisot_id` en NULL para casi todo el equipo. Se indexa por las tres
+ * claves que sirven (full_name, sup_name y alias) y, para los nombres con
+ * errata ("Franciscoe Eloy Campos Medrano"), se acepta un parecido de
+ * distancia 1 o 2 siempre que compartan los primeros caracteres.
+ */
+function construirMapaSupervisores(recruiters) {
+  const mapa = new Map();
+  const candidatos = [];
+  for (const r of recruiters || []) {
+    const claves = [r.full_name, r.sup_name, r.alias].map(normalizarClave).filter(Boolean);
+    for (const clave of claves) {
+      if (!mapa.has(clave)) mapa.set(clave, r.id);
+      if (!candidatos.some((c) => c.clave === clave)) candidatos.push({ clave, id: r.id });
+    }
+  }
+  return { mapa, candidatos };
+}
+
+/** Id del recruiter que corresponde a un supervisor del portal (o null). */
+function resolverSupervisor(nombre, mapa, candidatos) {
+  const clave = normalizarClave(nombre);
+  if (!clave) return null;
+  if (mapa.has(clave)) return mapa.get(clave);
+  let mejor = null;
+  let mejorDistancia = Infinity;
+  for (const c of candidatos) {
+    if (c.clave.slice(0, 4) !== clave.slice(0, 4)) continue;
+    const d = distanciaLevenshtein(clave, c.clave);
+    if (d < mejorDistancia) { mejorDistancia = d; mejor = c.id; }
+  }
+  return mejorDistancia <= 2 ? mejor : null;
 }
 
 function hoyCaracas(ahora = new Date()) {
@@ -170,23 +307,70 @@ async function extraerRanking(page) {
 
 const MESES2 = { ene:1, feb:2, mar:3, abr:4, may:5, jun:6, jul:7, ago:8, sep:9, oct:10, nov:11, dic:12 };
 
+const DIAS_SEMANA = { dom:0, lun:1, mar:2, mie:3, jue:4, vie:5, sab:6 };
+
+/** Día de la semana de una fecha ISO (0 = domingo). */
+function diaSemanaISO(fecha) {
+  const [a, m, d] = String(fecha).split('-').map(Number);
+  return new Date(Date.UTC(a, m - 1, d)).getUTCDay();
+}
+
+/** Mes (1-12) a partir de su nombre abreviado en español. */
+function mesDesdeTexto(texto) {
+  const clave = String(texto || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').slice(0, 3);
+  return MESES2[clave] || null;
+}
+
+/**
+ * Fija el año de una fecha "día + mes" usando el día de la semana que trae el
+ * portal ("mié 7 oct"). El texto no trae año, y quedarse con el año de
+ * referencia rompe en dos casos:
+ *
+ *   - la ventana cruza el 31 de diciembre (los días de enero son del año
+ *     siguiente, no del anterior);
+ *   - el portal fecha por UTC y nosotros por Caracas, así que su ventana
+ *     puede terminar "mañana" y ese día pertenece al año que viene.
+ *
+ * Con el día de la semana la fecha es exacta: se prueba el año de referencia
+ * y sus vecinos, y se queda con el que coincide.
+ */
+function resolverAnio(dia, mes, diaSemanaTexto, anioReferencia) {
+  const clave = diaSemanaTexto
+    ? DIAS_SEMANA[String(diaSemanaTexto).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').slice(0, 3)]
+    : null;
+  if (clave === null || clave === undefined) return anioReferencia;
+  for (const anio of [anioReferencia, anioReferencia - 1, anioReferencia + 1]) {
+    const fecha = `${anio}-${String(mes).padStart(2, '0')}-${String(dia).padStart(2, '0')}`;
+    if (diaSemanaISO(fecha) === clave) return anio;
+  }
+  return anioReferencia;
+}
+
 function parsearRectTitle(title, anioReferencia) {
   if (!title || typeof title !== 'string') return null;
   const partes = title.split(':');
   if (partes.length < 2) return null;
   const fechaTexto = partes[0].trim();
   const horasTexto = partes.slice(1).join(':').trim();
-  const matchFecha = fechaTexto.match(/(\d{1,2})\s+([a-záéíóúñ]+)/i);
+  // "mié 7 oct" (con día de la semana) o "7 oct" (sin él)
+  const matchFecha = fechaTexto.match(/^\s*(?:([a-záéíóúñ]{3})\.?\s+)?(\d{1,2})\s+([a-záéíóúñ]{3,})\s*$/i);
   if (!matchFecha) return null;
-  const dia = parseInt(matchFecha[1], 10);
-  const mesStr = matchFecha[2].toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').slice(0, 3);
-  const mes = MESES2[mesStr];
+  const diaSemanaTexto = matchFecha[1] || null;
+  const dia = parseInt(matchFecha[2], 10);
+  const mes = mesDesdeTexto(matchFecha[3]);
   if (!mes) return null;
+  const anio = resolverAnio(dia, mes, diaSemanaTexto, anioReferencia);
   const horasNumStr = horasTexto.replace(/[^\d.,]/g, '').replace(',', '.');
   const horas = parseFloat(horasNumStr) || 0.0;
-  return { fecha: `${anioReferencia}-${String(mes).padStart(2,'0')}-${String(dia).padStart(2,'0')}`, horas: Number(horas.toFixed(2)) };
+  return { fecha: `${anio}-${String(mes).padStart(2,'0')}-${String(dia).padStart(2,'0')}`, horas: Number(horas.toFixed(2)) };
 }
 
+/**
+ * Series del texto alternativo del gráfico ("Día por día: 2,8; 0,0; ...").
+ * Se usa sólo como respaldo cuando el gráfico no trae barras con título.
+ * Las fechas se recorren como días de verdad para que una ventana que cruza
+ * el cambio de mes (o de año) no produzca fechas imposibles.
+ */
 function parsearImgAlt(alt, anioReferencia) {
   if (!alt || typeof alt !== 'string') return [];
   const resultados = [];
@@ -196,23 +380,36 @@ function parsearImgAlt(alt, anioReferencia) {
   const matchRango = alt.match(/del\s+(\d{1,2})\s+([a-záéíóúñ]+)\s+al\s+(\d{1,2})\s+([a-záéíóúñ]+)/i);
   if (!matchRango) return resultados;
   const diaInicio = parseInt(matchRango[1], 10);
-  const mesStr = matchRango[2].toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').slice(0, 3);
-  const mes = MESES2[mesStr];
-  if (!mes) return resultados;
+  const mesInicio = mesDesdeTexto(matchRango[2]);
+  const diaFin = parseInt(matchRango[3], 10);
+  const mesFin = mesDesdeTexto(matchRango[4]);
+  if (!mesInicio || !mesFin) return resultados;
+  // La ventana arranca en el año de referencia y el cambio de año lo hace el
+  // propio recorrido de días ("del 20 dic al 2 ene" termina el 2 de enero
+  // del año siguiente).
+  let fecha = `${anioReferencia}-${String(mesInicio).padStart(2,'0')}-${String(diaInicio).padStart(2,'0')}`;
   const totalDias = Math.min(valoresDia.length, 31);
   for (let i = 0; i < totalDias; i++) {
-    const dia = diaInicio + i;
     const horasStr = valoresDia[i].replace(',', '.');
     const horas = parseFloat(horasStr) || 0.0;
-    resultados.push({ fecha: `${anioReferencia}-${String(mes).padStart(2,'0')}-${String(dia).padStart(2,'0')}`, horas: Number(horas.toFixed(2)) });
+    resultados.push({ fecha, horas: Number(horas.toFixed(2)) });
+    fecha = sumarDiasCaracas(fecha, 1);
   }
   return resultados;
 }
 
-function ajustarAnioVentana(fecha, hoy) {
-  if (!hoy || fecha <= hoy) return fecha;
-  const [anio, mes, dia] = fecha.split('-');
-  return `${Number(anio) - 1}-${mes}-${dia}`;
+/**
+ * Descarta las fechas que todavía no han ocurrido.
+ *
+ * El portal fecha por UTC y nosotros por Caracas: de noche, su ventana
+ * termina "mañana". Esa barra todavía no tiene datos (0,0 h) y antes se la
+ * corría un año para atrás, lo que llenaba la base de filas con fecha de 2025
+ * que después ensuciaban cualquier GROUP BY por fecha.
+ */
+function ajustarVentana(fecha, hoy) {
+  if (!fecha) return null;
+  if (hoy && fecha > hoy) return null;
+  return fecha;
 }
 
 function parsearAriaSparkline(aria) {
@@ -238,14 +435,23 @@ function prepararFilasRanking(items, vista, medida, anioReferencia, hoy, columna
     const empresa = (item.empresa || '').trim() || null;
     const empresaId = (empresa && empresaIdMap && empresaIdMap.has(empresa)) ? empresaIdMap.get(empresa) : null;
     const dias = [];
+    // Las barras del gráfico ("mié 7 oct: 2,8 h") son la fuente de las fechas:
+    // traen el día de la semana, que fija el año sin adivinarlo. El texto
+    // alternativo del gráfico sólo se usa si una persona no tiene barras.
     for (const title of (item.sparkline_titles || [])) {
-      const parsedImg = parsearImgAlt(title, anioReferencia);
-      for (const p of parsedImg) {
-        dias.push({ fecha: ajustarAnioVentana(p.fecha, hoy), horas: p.horas });
-      }
       const parsedRect = parsearRectTitle(title, anioReferencia);
-      if (parsedRect) {
-        dias.push({ fecha: ajustarAnioVentana(parsedRect.fecha, hoy), horas: parsedRect.horas });
+      if (!parsedRect) continue;
+      const fecha = ajustarVentana(parsedRect.fecha, hoy);
+      if (!fecha) continue;
+      dias.push({ fecha, horas: parsedRect.horas });
+    }
+    if (dias.length === 0) {
+      for (const title of (item.sparkline_titles || [])) {
+        for (const p of parsearImgAlt(title, anioReferencia)) {
+          const fecha = ajustarVentana(p.fecha, hoy);
+          if (!fecha) continue;
+          dias.push({ fecha, horas: p.horas });
+        }
       }
     }
     if (dias.length === 0) continue;
@@ -488,14 +694,22 @@ async function procesarEquipo(page) {
   // Obtener mapeo de supervisores: nombre del supervisor -> id (uuid) de recruiters.
   // Se usa para rellenar suppervisot_id en equipo_empowerlink (el trigger de la BD
   // intenta NEW.supervisor::uuid y falla con nombres de texto, dejando todo NULL).
-  const { data: recruiters } = await supabase.from('recruiters').select('id, full_name');
-  const supMap = new Map();
-  (recruiters || []).forEach(r => { if (r.full_name) supMap.set(r.full_name.trim(), r.id); });
+  // El portal muestra el nombre corto del supervisor, así que se indexa por
+  // full_name, sup_name y alias (ver construirMapaSupervisores).
+  const { data: recruiters } = await supabase.from('recruiters').select('id, full_name, sup_name, alias');
+  const { mapa: supMap, candidatos: supCandidatos } = construirMapaSupervisores(recruiters || []);
+
+  const idsPorNombre = new Map();
+  const idDe = (nombre) => {
+    const clave = normalizarClave(nombre);
+    if (!idsPorNombre.has(clave)) {
+      idsPorNombre.set(clave, resolverSupervisor(nombre, supMap, supCandidatos));
+    }
+    return idsPorNombre.get(clave);
+  };
 
   // Rellenar suppervisot_id en cada fila antes del upsert.
-  unicas.forEach(f => {
-    if (f.supervisor) f.suppervisot_id = supMap.get(f.supervisor) || null;
-  });
+  unicas.forEach(f => { f.suppervisot_id = idDe(f.supervisor); });
 
   // Upsert: insertar nuevos y actualizar supervisor (y demás campos) de existentes.
   // La PK es `nombre`, por eso onConflict apunta a ella.
@@ -519,7 +733,7 @@ async function procesarEquipo(page) {
     .is('suppervisot_id', null);
   let corregidas = 0;
   for (const f of filasNull || []) {
-    const sid = supMap.get(f.supervisor) || null;
+    const sid = idDe(f.supervisor);
     if (sid) {
       const { error: updErr } = await supabase
         .from('equipo_empowerlink')
@@ -532,12 +746,11 @@ async function procesarEquipo(page) {
 
   // ── Escribir rechazadas diarias en daily_podio ──
   const hoy = hoyCaracas();
-  const asesor = getAsesorPrefix();
-  const runId = `run_${hoy}`;
+  const runId = generarRunId();
   const filasRechazadas = unicas.map(f => ({
     fecha: hoy,
     nombre: f.nombre,
-    horas_rechazadas_dia: parseFloat(String(f.no_aprobadas).replace(',', '.')) || 0
+    horas_rechazadas_dia: aNumero(f.no_aprobadas) || 0
   }));
 
   console.log(`→ Escribiendo ${filasRechazadas.length} registros de rechazadas en "daily_podio" (fecha ${hoy})...`);
@@ -545,21 +758,51 @@ async function procesarEquipo(page) {
   console.log(`   ✅ ${resRechazadas.escritos} escritas | ${resRechazadas.errores} con error`);
 
   // ── Escribir a asesores_comerciales (row_type persona) ──
-  const filasAsesoresPersona = unicas.map(f => ({
-    dedupe_key: `persona:${asesor}:${f.nombre}`,
-    scraped_at: new Date().toISOString(),
-    run_id,
-    row_type: 'persona',
-    asesor,
-    nombre: f.nombre,
-    horas_rechazadas: parseFloat(String(f.no_aprobadas || 0).replace(',', '.')) || null,
-    horas_en_espera: parseFloat(String(f.en_espera_qc || 0).replace(',', '.')) || null,
-    falta_capacitacion: f.que_falta && /capacitaci/i.test(f.que_falta),
-    falta_examen: f.que_falta && /examen/i.test(f.que_falta),
-    falta_firma: f.que_falta && /firma/i.test(f.que_falta),
-    falta_datos_bancarios: f.que_falta && /bancar/i.test(f.que_falta),
-    payload: null,
-  }));
+  // La identidad del asesor se resuelve contra lo que ya está en la tabla: si se
+  // escribiera con una clave distinta a la de las filas previas, los datos
+  // quedarían partidos en dos namespaces que el dashboard no une.
+  const identidad = await resolverAsesor();
+  console.log(`   ↳ asesor: "${identidad.asesor}" (${identidad.email || 'sin correo'})`);
+
+  const filasAsesoresPersona = unicas.map(f => {
+    const queFalta = f.que_falta || '';
+    const rechazadas = aNumero(f.no_aprobadas);
+    const enEspera = aNumero(f.en_espera_qc);
+    const aprobadas = aNumero(f.horas_aprobadas);
+    const detalle = {
+      nombre: f.nombre,
+      horas_aprobadas: aprobadas,
+      horas_rechazadas: rechazadas,
+      horas_en_espera: enEspera,
+      falta_capacitacion: /capacitaci/i.test(queFalta),
+      falta_examen: /examen/i.test(queFalta),
+      falta_firma: /firma/i.test(queFalta),
+      falta_datos_bancarios: /bancar/i.test(queFalta),
+    };
+    return {
+      dedupe_key: `persona:${identidad.asesor}:${f.nombre}`,
+      scraped_at: new Date().toISOString(),
+      run_id: runId,
+      row_type: 'persona',
+      asesor: identidad.asesor,
+      asesor_email: identidad.email,
+      asesor_nombre: identidad.nombre,
+      asesor_uid: identidad.uid,
+      empresa_nombre: identidad.empresa,
+      fecha: null,
+      horas: null,
+      horas_aprobadas: aprobadas,
+      personas: null,
+      nombre: f.nombre,
+      horas_rechazadas: rechazadas,
+      horas_en_espera: enEspera,
+      falta_capacitacion: detalle.falta_capacitacion,
+      falta_examen: detalle.falta_examen,
+      falta_firma: detalle.falta_firma,
+      falta_datos_bancarios: detalle.falta_datos_bancarios,
+      payload: detalle,
+    };
+  });
   const resAsesoresPersona = await upsertPorLotes('asesores_comerciales', filasAsesoresPersona, 'dedupe_key');
   console.log(`   ✅ ${resAsesoresPersona.escritos} escritas en "asesores_comerciales" (persona) | ${resAsesoresPersona.errores} errores`);
 
@@ -638,9 +881,9 @@ async function procesarComercios(page, hoy, anioReferencia) {
     console.warn('   ⚠️ No se pudo leer el mapa de IDs de empresa:', e.message);
   }
 
-  const asesor = getAsesorPrefix();
-  const runId = `run_${hoy}`;
-  const datosAsesores = new Map(); // fecha -> { horas, personas: Set }
+  const identidad = await resolverAsesor();
+  const runId = generarRunId();
+  const datosAsesores = new Map(); // fecha -> { horas, horasAprobadas, personas: Set }
 
   const combinaciones = [
     { vista: 'empresa', medida: 'prod', tabla: 'podio_comercios', conflict: 'fecha,nombre,vista,medida' },
@@ -666,15 +909,21 @@ async function procesarComercios(page, hoy, anioReferencia) {
     totalErrores += resultado.errores;
     console.log(`   ✅ ${resultado.escritos} escritas | ${resultado.errores} con error en "${comb.tabla}"`);
 
-    // Acumular para asesores_comerciales (row_type diario)
+    // Acumular para asesores_comerciales (row_type diario).
+    // "Producidas" y "Aprobadas" son dos medidas distintas: sumarlas en la misma
+    // columna "horas" mezclaba producción y aprobación en un solo número.
     for (const f of filas) {
       if (!f.fecha) continue;
       if (!datosAsesores.has(f.fecha)) {
-        datosAsesores.set(f.fecha, { horas: 0, personas: new Set() });
+        datosAsesores.set(f.fecha, { horas: 0, horasAprobadas: 0, personas: new Set() });
       }
       const d = datosAsesores.get(f.fecha);
-      d.horas += (f.horas_del_dia || 0);
-      if (f.nombre) d.personas.add(f.nombre);
+      if (comb.medida === 'apr') {
+        d.horasAprobadas += (f.horas_del_dia || 0);
+      } else {
+        d.horas += (f.horas_del_dia || 0);
+        if (f.nombre) d.personas.add(f.nombre);
+      }
     }
   }
 
@@ -682,18 +931,24 @@ async function procesarComercios(page, hoy, anioReferencia) {
   if (datosAsesores.size > 0) {
     const filasAsesores = [];
     for (const [fecha, d] of datosAsesores) {
+      const horas = Number(d.horas.toFixed(2));
+      const horasAprobadas = Number(d.horasAprobadas.toFixed(2));
       filasAsesores.push({
-        dedupe_key: `diario:${asesor}:${fecha}`,
+        dedupe_key: `diario:${identidad.asesor}:${fecha}`,
         scraped_at: new Date().toISOString(),
-        run_id,
+        run_id: runId,
         row_type: 'diario',
-        asesor,
+        asesor: identidad.asesor,
+        asesor_email: identidad.email,
+        asesor_nombre: identidad.nombre,
+        asesor_uid: identidad.uid,
+        empresa_nombre: identidad.empresa,
         fecha,
-        horas: Number(d.horas.toFixed(2)),
-        horas_aprobadas: null,
+        horas,
+        horas_aprobadas: horasAprobadas,
         personas: d.personas.size,
-        empresa_nombre: null,
-        payload: null,
+        nombre: null,
+        payload: { fecha, horas, horas_aprobadas: horasAprobadas, personas: d.personas.size },
       });
     }
     const resultado = await upsertPorLotes('asesores_comerciales', filasAsesores, 'dedupe_key');
@@ -883,7 +1138,7 @@ async function run() {
     console.log('╠═══════════════════════════════════════════╣');
     console.log(`║ Equipo:           ${(resumen.equipo.escritos ?? 0).toString().padEnd(10)} escritas | ${(resumen.equipo.errores ?? 0).toString().padStart(3)} errores ║`);
     if (resumen.equipo.cambiosSupervisor) console.log(`║   ↳ Cambios a "Sin supervisor": ${resumen.equipo.cambiosSupervisor} ║`);
-    if (resumen.equipo.rechazadas) console.log(`║   ↳ Rechazadas:   ${(resumen.equipo.rechazadas.escritas ?? 0).toString().padEnd(10)} escritas | ${(resumen.equipo.rechazadas.errores ?? 0).toString().padStart(3)} errores ║`);
+    if (resumen.equipo.rechazadas) console.log(`║   ↳ Rechazadas:   ${(resumen.equipo.rechazadas.escritos ?? 0).toString().padEnd(10)} escritas | ${(resumen.equipo.rechazadas.errores ?? 0).toString().padStart(3)} errores ║`);
     console.log(`║ Ranking (directo): ${(resumen.ranking.escritas ?? 0).toString().padEnd(10)} escritas | ${(resumen.ranking.errores ?? 0).toString().padStart(3)} errores ║`);
     console.log(`║ Comercios:        ${(resumen.comercios.escritas ?? 0).toString().padEnd(10)} escritas | ${(resumen.comercios.errores ?? 0).toString().padStart(3)} errores ║`);
     console.log(`║ Calidad:          ${(resumen.calidad.escritos ?? 0).toString().padEnd(10)} escritas | ${(resumen.calidad.errores ?? 0).toString().padStart(3)} errores ║`);
@@ -923,4 +1178,14 @@ module.exports = {
   sumarDiasCaracas,
   upsertPorLotes,
   extraerRanking,
+  parsearRectTitle,
+  parsearImgAlt,
+  ajustarVentana,
+  resolverAsesor,
+  construirMapaSupervisores,
+  resolverSupervisor,
+  normalizarClave,
+  distanciaLevenshtein,
+  aNumero,
+  generarRunId,
 };
