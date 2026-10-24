@@ -621,11 +621,14 @@ function prepararFilasRanking(items, vista, medida, anioReferencia, hoy, columna
       const fila = {
         fecha: dia.fecha, nombre,
         [columnaHoras]: dia.horas,
-        empresa, empresa_id: empresaId, agente_id: agenteId,
         horas_por_dia: horasPorDia, frente_al_resto: frenteAlResto, clasificacion,
-        vista, medida,
       };
       if (conMetricas) {
+        fila.empresa = empresa;
+        fila.empresa_id = empresaId;
+        fila.agente_id = agenteId;
+        fila.vista = vista;
+        fila.medida = medida;
         fila.total_horas = Number(totalHoras.toFixed ? totalHoras.toFixed(2) : totalHoras);
         fila.promedio_14d = Number(promedioDesdeDetalle.toFixed ? promedioDesdeDetalle.toFixed(2) : promedioDesdeDetalle);
         fila.mejor_dia_horas = Number(mejorHoras.toFixed ? mejorHoras.toFixed(2) : mejorHoras);
