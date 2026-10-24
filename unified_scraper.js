@@ -89,7 +89,7 @@ function uuidStringToBytes(id) {
   const hex = id.replace(/-/g, '');
   const bytes = [];
   for (let i = 0; i < hex.length; i += 2) bytes.push(parseInt(hex.slice(i, i + 2), 16));
-  return bytes;
+  return Buffer.from(bytes);
 }
 
 function formatearUuid(bytes) {
