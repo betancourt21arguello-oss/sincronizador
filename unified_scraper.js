@@ -4,6 +4,7 @@
 require('dotenv').config();
 const { createClient } = require('@supabase/supabase-js');
 const { chromium } = require('playwright');
+const crypto = require('crypto');
 
 const SUPABASE_URL = process.env.SUPABASE_URL || '';
 const SUPABASE_KEY = process.env.SUPABASE_KEY || '';
@@ -69,6 +70,131 @@ function aNumero(valor) {
   const n = Number(texto);
   return Number.isFinite(n) ? n : null;
 }
+
+//
+// IDs estables para empresa y agente.
+// - empresa_id: unico por empresa, compartido por todos sus agentes.
+// - agente_id: unico por agente (nombre); varios agentes pueden compartir
+//   el mismo empresa_id (una empresa tiene varios agentes).
+// Se reusa el ID que ya tenga Supabase; si no existe, se genera uno
+// deterministico y se escribe en la tabla para futuras corridas.
+//
+const NS_EMPRESA = 'c6a31b10-8f2d-11ee-8c99-0242ac120002';
+const NS_AGENTE  = 'c6a31b11-8f2d-11ee-8c99-0242ac120002';
+
+let supabaseEmpresaMap = new Map(); // empresa -> empresa_id (reusado desde Supabase)
+let supabaseAgenteMap  = new Map(); // nombre   -> agente_id   (reusado desde Supabase)
+
+function uuidStringToBytes(id) {
+  const hex = id.replace(/-/g, '');
+  const bytes = [];
+  for (let i = 0; i < hex.length; i += 2) bytes.push(parseInt(hex.slice(i, i + 2), 16));
+  return bytes;
+}
+
+function formatearUuid(bytes) {
+  const h = (b) => String(b).padStart(2, '0');
+  return `${h(bytes[0])}${h(bytes[1])}${h(bytes[2])}${h(bytes[3])}-${h(bytes[4])}${h(bytes[5])}-${h(bytes[6])}${h(bytes[7])}-${h(bytes[8])}${h(bytes[9])}-${h(bytes[10])}${h(bytes[11])}${h(bytes[12])}${h(bytes[13])}${h(bytes[14])}${h(bytes[15])}`;
+}
+
+/** UUID v5 deterministico (SHA-1) sobre namespace fijo + nombre. */
+function idEstable(namespace, nombre) {
+  const nsBytes = uuidStringToBytes(namespace);
+  const nameBytes = Buffer.from(String(nombre), 'utf8');
+  const hash = crypto.createHash('sha1').update(Buffer.concat([nsBytes, nameBytes])).digest();
+  const b = Buffer.from(hash.subarray(0, 16));
+  b[6] = (b[6] & 0x0f) | 0x50; // version 5
+  b[8] = (b[8] & 0x3f) | 0x80; // variant 1024 (RFC 4122)
+  return formatearUuid(b);
+}
+
+/** Carga un mapa nombre -> id desde Supabase, reusando IDs ya guardados. */
+async function cargarMapaIdsDesdeSupabase(tabla, idCol, nombreCol) {
+  const mapa = new Map();
+  try {
+    const { data, error } = await supabase
+      .from(tabla)
+      .select(`${nombreCol},${idCol}`)
+      .not(idCol, 'is', null);
+    if (error) throw error;
+    for (const f of data || []) {
+      const nom = String(f[nombreCol] || '').trim();
+      const id = String(f[idCol] || '').trim();
+      if (nom && id && !mapa.has(nom)) mapa.set(nom, id);
+    }
+  } catch (e) {
+    console.warn(`⚠️ No se pudo cargar mapa ${tabla}.${idCol}: ${e.message}`);
+  }
+  return mapa;
+}
+
+function resolverEmpresaId(empresa, empresaIdMapDropdown) {
+  if (!empresa) return null;
+  if (supabaseEmpresaMap.has(empresa)) return supabaseEmpresaMap.get(empresa);
+  if (empresaIdMapDropdown.has(empresa)) return empresaIdMapDropdown.get(empresa);
+  return idEstable(NS_EMPRESA, empresa);
+}
+
+function resolverAgenteId(nombre) {
+  if (supabaseAgenteMap.has(nombre)) return supabaseAgenteMap.get(nombre);
+  return idEstable(NS_AGENTE, nombre);
+}
+
+function resolverFechaCorto(texto, anioReferencia, hoy) {
+  const m = String(texto || '').match(/(\d{1,2})\s+([a-záéíóúñ]+)/i);
+  if (!m) return null;
+  const mes = mesDesdeTexto(m[2]);
+  if (!mes) return null;
+  const fecha = `${anioReferencia}-${String(mes).padStart(2,'0')}-${String(parseInt(m[1], 10)).padStart(2,'0')}`;
+  return ajustarVentana(fecha, hoy);
+}
+
+/** Lee los bloques detallados .epx-rank-det-t / .epx-b14 del ranking. */
+async function extraerDetallesB14(page) {
+  return await page.evaluate(() => {
+    const limpiar = (t = '') => String(t ?? '').replace(/\s+/g, ' ').trim();
+    const aNumero = (v) => {
+      if (v === null || v === undefined) return null;
+      const n = Number(String(v).trim().replace(/\s/g, '').replace(',', '.'));
+      return Number.isFinite(n) ? n : null;
+    };
+    const mesDesdeTexto = (texto) => {
+      const c = String(texto || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').slice(0, 3);
+      return { ene:1,feb:2,mar:3,abr:4,may:5,jun:6,jul:7,ago:8,sep:9,oct:10,nov:11,dic:12 }[c] || null;
+    };
+    const detalles = [];
+    document.querySelectorAll('td').forEach((td) => {
+      const det = td.querySelector('.epx-rank-det-t');
+      const b14 = td.querySelector('.epx-b14');
+      if (!det || !b14) return;
+      const b = det.querySelector('b');
+      const nombre = limpiar(b ? b.textContent : '');
+      if (!nombre) return;
+      const aria = limpiar(b14.getAttribute('aria-label') || '');
+      const leg = b14.querySelector('.epx-b14-leg');
+      const legText = limpiar(leg ? leg.textContent : '');
+      const dias = [];
+      td.querySelectorAll('.epx-b14-col').forEach((col) => {
+        const i = col.querySelector('.epx-b14-v');
+        const horas = i ? aNumero(i.textContent) : null;
+        if (horas !== null) dias.push({ fechaTexto: limpiar(col.getAttribute('title') || ''), horas });
+      });
+      let totalHoras = null, promedio = null;
+      const mt = aria.match(/([\d.,]+)\s*h en total/); if (mt) totalHoras = aNumero(mt[1]);
+      const mp = aria.match(/([\d.,]+)\s*h al d[ií]a en promedio/); if (mp) promedio = aNumero(mp[1]);
+      let mejorDiaTexto = null, mejorDiaHoras = null;
+      const mm = legText.match(/mejor d[ií]a:\s*([^,\d]+?)\s*,\s*([\d.,]+)\s*h/i);
+      if (mm) { mejorDiaTexto = limpiar(mm[1]); mejorDiaHoras = aNumero(mm[2]); }
+      let fechaRango = null;
+      const mr = aria.match(/del\s+(\d{1,2})\s+([a-záéíóúñ]+)\s+al\s+(\d{1,2})\s+([a-záéíóúñ]+)/i);
+      if (mr) fechaRango = { d: parseInt(mr[1],10), m: mesDesdeTexto(mr[2]) };
+      detalles.push({ nombre, dias, totalHoras, promedio, mejorDiaTexto, mejorDiaHoras, fechaRango, periodoDias: dias.length, periodoTotal: totalHoras });
+    });
+    return detalles;
+  });
+}
+
+
 
 /** Identificador de corrida, con el formato que ya usa la tabla. */
 function generarRunId(ahora = new Date()) {
@@ -421,9 +547,10 @@ function parsearAriaSparkline(aria) {
   return { total: num(mTotal), mejor: num(mMejor), dias: mDias ? parseInt(mDias[1], 10) : null };
 }
 
-function prepararFilasRanking(items, vista, medida, anioReferencia, hoy, columnaHoras = 'horas_del_dia', conMetricas = false, empresaIdMap = null) {
+function prepararFilasRanking(items, vista, medida, anioReferencia, hoy, columnaHoras = 'horas_del_dia', conMetricas = false, empresaIdMap = null, detallesMap = null) {
   const filas = [];
   const vistas = new Set();
+  const detalles = detallesMap || new Map();
   for (const item of items) {
     const nombre = (item.nombre || '').replace(/^\d+\.\s*/, '').trim();
     if (!nombre) continue;
@@ -433,17 +560,31 @@ function prepararFilasRanking(items, vista, medida, anioReferencia, hoy, columna
     const frenteAlResto = (item.frente_al_resto || '').trim() || null;
     const clasificacion = (item.clasificacion || '').trim() || null;
     const empresa = (item.empresa || '').trim() || null;
-    const empresaId = (empresa && empresaIdMap && empresaIdMap.has(empresa)) ? empresaIdMap.get(empresa) : null;
+    const empresaId = resolverEmpresaId(empresa, empresaIdMap || new Map());
+    const agenteId = resolverAgenteId(nombre);
+    const det = detalles.get(nombre);
     const dias = [];
-    // Las barras del gráfico ("mié 7 oct: 2,8 h") son la fuente de las fechas:
-    // traen el día de la semana, que fija el año sin adivinarlo. El texto
-    // alternativo del gráfico sólo se usa si una persona no tiene barras.
-    for (const title of (item.sparkline_titles || [])) {
-      const parsedRect = parsearRectTitle(title, anioReferencia);
-      if (!parsedRect) continue;
-      const fecha = ajustarVentana(parsedRect.fecha, hoy);
-      if (!fecha) continue;
-      dias.push({ fecha, horas: parsedRect.horas });
+    if (det && det.dias && det.dias.length) {
+      let fechaStr = null;
+      if (det.fechaRango && det.fechaRango.m) {
+        fechaStr = `${anioReferencia}-${String(det.fechaRango.m).padStart(2,'0')}-${String(det.fechaRango.d).padStart(2,'0')}`;
+      }
+      for (let i = 0; i < det.dias.length; i++) {
+        if (i > 0 && fechaStr) fechaStr = sumarDiasCaracas(fechaStr, 1);
+        else if (!fechaStr) continue;
+        const fecha = ajustarVentana(fechaStr, hoy);
+        if (!fecha) continue;
+        dias.push({ fecha, horas: det.dias[i].horas !== null && !Number.isNaN(det.dias[i].horas) ? det.dias[i].horas : 0 });
+      }
+    }
+    if (dias.length === 0) {
+      for (const title of (item.sparkline_titles || [])) {
+        const parsedRect = parsearRectTitle(title, anioReferencia);
+        if (!parsedRect) continue;
+        const fecha = ajustarVentana(parsedRect.fecha, hoy);
+        if (!fecha) continue;
+        dias.push({ fecha, horas: parsedRect.horas });
+      }
     }
     if (dias.length === 0) {
       for (const title of (item.sparkline_titles || [])) {
@@ -455,38 +596,40 @@ function prepararFilasRanking(items, vista, medida, anioReferencia, hoy, columna
       }
     }
     if (dias.length === 0) continue;
-
     const suma = dias.reduce((acc, d) => acc + d.horas, 0);
-    const promedio = dias.length ? suma / dias.length : 0;
     const conProduccion = dias.filter(d => d.horas > 0).length;
     let mejorCalculado = 0;
     let mejorFecha = null;
     for (const d of dias) {
       if (d.horas > mejorCalculado) { mejorCalculado = d.horas; mejorFecha = d.fecha; }
     }
+    const promedioDesdeDetalle = (det && det.promedio !== null) ? det.promedio : (dias.length ? suma / dias.length : 0);
+    const totalHorasDesdeDetalle = (det && det.totalHoras !== null) ? det.totalHoras : null;
     const aria = parsearAriaSparkline(item.aria);
-    const totalHoras = aria.total !== null ? aria.total : Number(suma.toFixed(2));
-    const mejorHoras = aria.mejor !== null ? aria.mejor : mejorCalculado;
-    if (aria.mejor !== null && mejorFecha === null) {
-      // fallback: fecha del maximo calculado
-      for (const d of dias) { if (d.horas === mejorCalculado && mejorCalculado > 0) { mejorFecha = d.fecha; break; } }
+    const totalHoras = totalHorasDesdeDetalle !== null ? totalHorasDesdeDetalle : (aria.total !== null ? aria.total : Number(suma.toFixed(2)));
+    let mejorHoras = (det && det.mejorDiaHoras !== null) ? det.mejorDiaHoras : mejorCalculado;
+    let mejorDiaFecha = (det && det.mejorDiaTexto) ? resolverFechaCorto(det.mejorDiaTexto, anioReferencia, hoy) : mejorFecha;
+    if (mejorDiaFecha === null) {
+      for (const d of dias) { if (d.horas === mejorCalculado && mejorCalculado > 0) { mejorDiaFecha = d.fecha; break; } }
     }
-    const periodoDias = aria.dias || dias.length;
-    const periodoTotal = aria.total !== null ? aria.total : Number(suma.toFixed(2));
-
+    const periodoDias = (det && det.periodoDias) ? det.periodoDias : dias.length;
+    const periodoTotal = (det && det.periodoTotal !== null) ? det.periodoTotal : Number(suma.toFixed(2));
     for (const dia of dias) {
       const clave = `${dia.fecha}_${nombre.toLowerCase()}_${vista}_${medida}`;
       if (vistas.has(clave)) continue;
       vistas.add(clave);
-      const fila = { fecha: dia.fecha, nombre, horas_por_dia: horasPorDia, frente_al_resto: frenteAlResto, clasificacion };
-      fila[columnaHoras] = dia.horas;
-      if (empresa) fila.empresa = empresa;
-      if (empresaId) fila.empresa_id = empresaId;
+      const fila = {
+        fecha: dia.fecha, nombre,
+        [columnaHoras]: dia.horas,
+        empresa, empresa_id: empresaId, agente_id: agenteId,
+        horas_por_dia: horasPorDia, frente_al_resto: frenteAlResto, clasificacion,
+        vista, medida,
+      };
       if (conMetricas) {
         fila.total_horas = Number(totalHoras.toFixed ? totalHoras.toFixed(2) : totalHoras);
-        fila.promedio_14d = Number(promedio.toFixed(2));
+        fila.promedio_14d = Number(promedioDesdeDetalle.toFixed ? promedioDesdeDetalle.toFixed(2) : promedioDesdeDetalle);
         fila.mejor_dia_horas = Number(mejorHoras.toFixed ? mejorHoras.toFixed(2) : mejorHoras);
-        fila.mejor_dia_fecha = mejorFecha;
+        fila.mejor_dia_fecha = mejorDiaFecha;
         fila.dias_con_produccion = conProduccion;
         fila.periodo_dias = periodoDias;
         fila.periodo_total_horas = Number(periodoTotal.toFixed ? periodoTotal.toFixed(2) : periodoTotal);
@@ -495,9 +638,7 @@ function prepararFilasRanking(items, vista, medida, anioReferencia, hoy, columna
     }
   }
   return filas;
-}
-
-async function esperarRanking(page) {
+}async function esperarRanking(page) {
   await page.waitForSelector('h3, .epx-card.epx-rank, table', { timeout: 30000 });
   await page.waitForTimeout(1500);
 }
@@ -857,18 +998,13 @@ async function procesarRanking(page, hoy, anioReferencia) {
 }
 
 async function procesarComercios(page, hoy, anioReferencia) {
-  console.log('\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
+  console.log('\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
   console.log('🏢 GENTE DE SUS EMPRESAS → podio_comercios');
-  console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
-
+  console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
   await page.waitForSelector('button:has-text("Su gente directa"), button:has-text("Gente de sus empresas")', { timeout: 30000 }).catch(() => {});
   await page.waitForTimeout(1500);
-
-  // Asegurar vista "Gente de sus empresas" para leer el dropdown de IDs de negocio.
   await clickRankingButton(page, VISTA_BTN.empresa);
-
-  // Mapeo nombre de empresa -> ID (UUID) desde el dropdown de EmpowerLink.
-  const empresaIdMap = new Map();
+  const empresaIdMapDropdown = new Map();
   try {
     const opciones = await page.evaluate(() => {
       const sel = document.querySelector('select[onchange*="epxRankEmp"]');
@@ -876,25 +1012,24 @@ async function procesarComercios(page, hoy, anioReferencia) {
       return Array.from(sel.options).map(o => ({ id: (o.value || '').trim(), name: (o.textContent || '').trim() }));
     });
     for (const o of opciones || []) {
-      if (o.id && o.name) empresaIdMap.set(o.name, o.id);
+      if (o.id && o.name) empresaIdMapDropdown.set(o.name, o.id);
     }
-    console.log(`   Empresas con ID: ${empresaIdMap.size}`);
+    console.log(`   Empresas con ID en dropdown: ${empresaIdMapDropdown.size}`);
   } catch (e) {
     console.warn('   ⚠️ No se pudo leer el mapa de IDs de empresa:', e.message);
   }
-
+  supabaseEmpresaMap = await cargarMapaIdsDesdeSupabase('podio_comercios', 'empresa_id', 'empresa');
+  supabaseAgenteMap  = await cargarMapaIdsDesdeSupabase('podio_comercios', 'agente_id', 'nombre');
+  console.log(`   Empresas con ID en Supabase: ${supabaseEmpresaMap.size} | Agentes con ID en Supabase: ${supabaseAgenteMap.size}`);
   const identidad = await resolverAsesor();
   const runId = generarRunId();
-  const datosAsesores = new Map(); // fecha -> { horas, horasAprobadas, personas: Set }
-
+  const datosAsesores = new Map();
   const combinaciones = [
     { vista: 'empresa', medida: 'prod', tabla: 'podio_comercios', conflict: 'fecha,nombre,vista,medida' },
     { vista: 'empresa', medida: 'apr', tabla: 'podio_comercios', conflict: 'fecha,nombre,vista,medida' },
   ];
-
   let totalEscritos = 0;
   let totalErrores = 0;
-
   for (const comb of combinaciones) {
     console.log(`\n▶ Vista: ${comb.vista} | Medida: ${comb.medida} → Tabla: ${comb.tabla}`);
     await clickRankingButton(page, VISTA_BTN[comb.vista]);
@@ -902,7 +1037,15 @@ async function procesarComercios(page, hoy, anioReferencia) {
     const items = await extraerRanking(page);
     console.log(`   Personas encontradas: ${items.length}`);
     if (items.length === 0) { console.warn(`   ⚠️ No se encontraron personas para ${comb.vista}/${comb.medida}.`); continue; }
-    const filas = prepararFilasRanking(items, comb.vista, comb.medida, anioReferencia, hoy, 'horas_del_dia', true, empresaIdMap);
+    const detallesMap = new Map();
+    try {
+      const detalles = await extraerDetallesB14(page);
+      for (const d of detalles) detallesMap.set(d.nombre, d);
+      console.log(`   Detalles diarios leídos: ${detallesMap.size}`);
+    } catch (e) {
+      console.warn(`   ⚠️ No se pudieron leer los detalles diarios: ${e.message}`);
+    }
+    const filas = prepararFilasRanking(items, comb.vista, comb.medida, anioReferencia, hoy, 'horas_del_dia', true, empresaIdMapDropdown, detallesMap);
     console.log(`   Filas diarias a escribir: ${filas.length}`);
     if (filas.length === 0) { console.warn(`   ⚠️ No se generaron filas válidas.`); continue; }
     const filasConVistaMedida = filas.map(f => ({ ...f, vista: comb.vista, medida: comb.medida }));
@@ -910,10 +1053,6 @@ async function procesarComercios(page, hoy, anioReferencia) {
     totalEscritos += resultado.escritos;
     totalErrores += resultado.errores;
     console.log(`   ✅ ${resultado.escritos} escritas | ${resultado.errores} con error en "${comb.tabla}"`);
-
-    // Acumular para asesores_comerciales (row_type diario).
-    // "Producidas" y "Aprobadas" son dos medidas distintas: sumarlas en la misma
-    // columna "horas" mezclaba producción y aprobación en un solo número.
     for (const f of filas) {
       if (!f.fecha) continue;
       if (!datosAsesores.has(f.fecha)) {
@@ -928,8 +1067,6 @@ async function procesarComercios(page, hoy, anioReferencia) {
       }
     }
   }
-
-  // Escribir a asesores_comerciales (row_type diario) — idempotente por dedupe_key
   if (datosAsesores.size > 0) {
     const filasAsesores = [];
     for (const [fecha, d] of datosAsesores) {
@@ -956,11 +1093,8 @@ async function procesarComercios(page, hoy, anioReferencia) {
     const resultado = await upsertPorLotes('asesores_comerciales', filasAsesores, 'dedupe_key');
     console.log(`   ✅ ${resultado.escritos} escritas en "asesores_comerciales" (diario) | ${resultado.errores} errores`);
   }
-
   return { escritas: totalEscritos, errores: totalErrores };
-}
-
-async function procesarCalidad(page) {
+}async function procesarCalidad(page) {
   console.log('\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
   console.log('🎯 CALIDAD → empowerlink_calidad');
   console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
