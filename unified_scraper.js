@@ -5,6 +5,7 @@ require('dotenv').config();
 const { createClient } = require('@supabase/supabase-js');
 const { chromium } = require('playwright');
 const crypto = require('crypto');
+const { calcularEstadoProduccion } = require('./estado_produccion');
 
 const SUPABASE_URL = process.env.SUPABASE_URL || '';
 const SUPABASE_KEY = process.env.SUPABASE_KEY || '';
@@ -1134,87 +1135,101 @@ async function actualizarEstadoProduccion(hoy) {
   console.log('🟢 ESTADO POR PRODUCCIÓN → equipo_empowerlink.estado');
   console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
 
-  const fechaHoy = hoy; // YYYY-MM-DD (America/Caracas)
+  const fechaHoy = hoy;
   const fechaDesde = sumarDiasCaracas(fechaHoy, -6);
-
-  // Quiénes produjeron hoy (horas_del_dia > 0) → estado = 'activo'
-  const { data: productoresHoy, error: errHoy } = await supabase
-    .from('daily_podio')
-    .select('nombre')
-    .eq('fecha', fechaHoy)
-    .gt('horas_del_dia', 0);
-
-  if (errHoy) {
-    console.warn(`⚠️ No se pudo consultar producción de hoy: ${errHoy.message}`);
-    return { activos: 0, inactivos: 0, escritos: 0, errores: 1 };
-  }
-
-  const nombresActivos = new Set((productoresHoy || []).map((r) => r.nombre));
-
-  // Suma de horas producidas en la ventana de 7 días (incluye hoy)
   const { data: ventana, error: errVen } = await supabase
     .from('daily_podio')
-    .select('nombre, horas_del_dia')
+    .select('nombre, fecha, horas_del_dia')
     .gte('fecha', fechaDesde)
     .lte('fecha', fechaHoy);
 
   if (errVen) {
     console.warn(`⚠️ No se pudo consultar la ventana de 7 días: ${errVen.message}`);
-    return { activos: 0, inactivos: 0, escritos: 0, errores: 1 };
+    return { activos: 0, inactivos: 0, enProceso: 0, aceptados: 0, sinCambios: 0, escritos: 0, errores: 1 };
   }
 
   const sumaHoras7d = new Map();
+  const horasHoyPorNombre = new Map();
   for (const fila of (ventana || [])) {
-    const horas = parseFloat(String(fila.horas_del_dia ?? 0).replace(',', '.')) || 0;
-    sumaHoras7d.set(fila.nombre, (sumaHoras7d.get(fila.nombre) || 0) + horas);
-  }
-
-  // Miembros del equipo a evaluar
-  const { data: equipo, error: errEq } = await supabase
-    .from('equipo_empowerlink')
-    .select('nombre');
-
-  if (errEq) {
-    console.warn(`⚠️ No se pudo leer equipo_empowerlink: ${errEq.message}`);
-    return { activos: 0, inactivos: 0, escritos: 0, errores: 1 };
-  }
-
-  const filasActivo = [];
-  const filasInactivo = [];
-  for (const miembro of (equipo || [])) {
-    const nombre = miembro.nombre;
-    if (!nombre) continue;
-    if (nombresActivos.has(nombre)) {
-      filasActivo.push(nombre);
-    } else if ((sumaHoras7d.get(nombre) || 0) === 0) {
-      filasInactivo.push(nombre);
+    const clave = normalizarClave(fila.nombre);
+    if (!clave) continue;
+    const horas = Math.max(0, aNumero(fila.horas_del_dia) || 0);
+    sumaHoras7d.set(clave, (sumaHoras7d.get(clave) || 0) + horas);
+    if (String(fila.fecha ?? '').slice(0, 10) === fechaHoy) {
+      horasHoyPorNombre.set(clave, (horasHoyPorNombre.get(clave) || 0) + horas);
     }
   }
 
-  const escribirEstado = async (filas, estado) => {
+  const { data: equipo, error: errEq } = await supabase
+    .from('equipo_empowerlink')
+    .select('nombre, estado, head_mount, horas_aprobadas, en_espera_qc, no_aprobadas')
+    .neq('origen', 'apply');
+
+  if (errEq) {
+    console.warn(`⚠️ No se pudo leer equipo_empowerlink: ${errEq.message}`);
+    return { activos: 0, inactivos: 0, enProceso: 0, aceptados: 0, sinCambios: 0, escritos: 0, errores: 1 };
+  }
+
+  const cambiosPorEstado = new Map([
+    ['activo', []],
+    ['inactivo', []],
+    ['en proceso', []],
+    [null, []],
+  ]);
+  let sinCambios = 0;
+  for (const miembro of (equipo || [])) {
+    const nombre = miembro.nombre;
+    const clave = normalizarClave(nombre);
+    if (!clave) continue;
+
+    const horas7d = Number((sumaHoras7d.get(clave) || 0).toFixed(2));
+    const horasHoy = Number((horasHoyPorNombre.get(clave) || 0).toFixed(2));
+    const tieneHistorial = [miembro.horas_aprobadas, miembro.en_espera_qc, miembro.no_aprobadas]
+      .some((valor) => (aNumero(valor) || 0) > 0);
+    const estado = calcularEstadoProduccion({
+      horasHoy,
+      horas7d,
+      tieneHistorial,
+      headMount: miembro.head_mount,
+    });
+
+    if (estado === undefined || estado === miembro.estado) {
+      sinCambios++;
+      continue;
+    }
+    cambiosPorEstado.get(estado).push(nombre);
+  }
+
+  const escribirEstado = async (nombres, estado) => {
     let escritos = 0, errores = 0;
-    for (let i = 0; i < filas.length; i += TAMANO_LOTE) {
-      const lote = filas.slice(i, i + TAMANO_LOTE).map((nombre) => ({ nombre, estado }));
-      const { error } = await supabase.from('equipo_empowerlink').upsert(lote, { onConflict: 'nombre' });
+    for (let i = 0; i < nombres.length; i += TAMANO_LOTE) {
+      const lote = nombres.slice(i, i + TAMANO_LOTE);
+      const { error } = await supabase
+        .from('equipo_empowerlink')
+        .update({ estado })
+        .in('nombre', lote);
       if (!error) { escritos += lote.length; continue; }
       errores += lote.length;
-      console.warn(`⚠️ Lote estado="${estado}" falló: ${error.message}`);
+      console.warn(`⚠️ Lote estado="${estado ?? 'aceptado'}" falló: ${error.message}`);
     }
     return { escritos, errores };
   };
 
-  const resActivo = await escribirEstado(filasActivo, 'activo');
-  const resInactivo = await escribirEstado(filasInactivo, 'inactivo');
+  const resActivo = await escribirEstado(cambiosPorEstado.get('activo'), 'activo');
+  const resInactivo = await escribirEstado(cambiosPorEstado.get('inactivo'), 'inactivo');
+  const resEnProceso = await escribirEstado(cambiosPorEstado.get('en proceso'), 'en proceso');
+  const resAceptado = await escribirEstado(cambiosPorEstado.get(null), null);
+  const escritos = resActivo.escritos + resInactivo.escritos + resEnProceso.escritos + resAceptado.escritos;
+  const errores = resActivo.errores + resInactivo.errores + resEnProceso.errores + resAceptado.errores;
+  const activos = cambiosPorEstado.get('activo').length;
+  const inactivos = cambiosPorEstado.get('inactivo').length;
+  const enProceso = cambiosPorEstado.get('en proceso').length;
+  const aceptados = cambiosPorEstado.get(null).length;
 
-  console.log(`   → activo: ${filasActivo.length} (escritas ${resActivo.escritos}, errores ${resActivo.errores})`);
-  console.log(`   → inactivo: ${filasInactivo.length} (escritas ${resInactivo.escritos}, errores ${resInactivo.errores})`);
+  console.log(`   → activo: ${activos} | inactivo: ${inactivos} | en proceso: ${enProceso} | aceptado: ${aceptados} | sin cambio: ${sinCambios}`);
+  console.log(`   → escritos: ${escritos} | errores: ${errores}`);
 
-  return {
-    activos: filasActivo.length,
-    inactivos: filasInactivo.length,
-    escritos: resActivo.escritos + resInactivo.escritos,
-    errores: resActivo.errores + resInactivo.errores,
-  };
+  return { activos, inactivos, enProceso, aceptados, sinCambios, escritos, errores };
 }
 
 async function tomarSnapshot() {
@@ -1339,8 +1354,10 @@ async function run() {
     console.log(`║ Comercios:        ${(resumen.comercios.escritas ?? 0).toString().padEnd(10)} escritas | ${(resumen.comercios.errores ?? 0).toString().padStart(3)} errores ║`);
     console.log(`║ Calidad:          ${(resumen.calidad.escritos ?? 0).toString().padEnd(10)} escritas | ${(resumen.calidad.errores ?? 0).toString().padStart(3)} errores ║`);
     console.log(`║ Snapshot:         ${(resumen.snapshot.escritos ?? 0).toString().padEnd(10)} escritas | ${(resumen.snapshot.errores ?? 0).toString().padStart(3)} errores ║`);
-    console.log(`║ Estado (activo):  ${(resumen.estado.activos ?? 0).toString().padEnd(10)} miembros ║`);
-    console.log(`║ Estado (inactivo):${(resumen.estado.inactivos ?? 0).toString().padStart(10)} miembros ║`);
+    console.log(`║ Estado (activo):    ${(resumen.estado.activos ?? 0).toString().padEnd(8)} miembros ║`);
+    console.log(`║ Estado (inactivo):  ${(resumen.estado.inactivos ?? 0).toString().padEnd(8)} miembros ║`);
+    console.log(`║ Estado (en proceso):${(resumen.estado.enProceso ?? 0).toString().padStart(8)} miembros ║`);
+    console.log(`║ Estado (aceptado):  ${(resumen.estado.aceptados ?? 0).toString().padEnd(8)} miembros ║`);
     if (resumen.rachas) console.log(`║ Rachas semanales: ${(resumen.rachas.semanas ?? 0).toString().padEnd(10)} recalculadas ║`);
     console.log('╚═══════════════════════════════════════════╝');
     console.log('\n✅ Scraper unificado completado.');

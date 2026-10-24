@@ -9,6 +9,7 @@
     "snapshot": "node snapshot.js",
     "examenes": "node examen_auto.js",
     "test": "node dedupe.test.js",
+    "test:estado": "node estado_produccion.test.js",
     "test:asignar": "node asignar_supervisores.test.js",
     "test:daily": "node daily_podio.test.js && node daily_podio_upsert.test.js",
     "podio": "node podio_scraper.js",
