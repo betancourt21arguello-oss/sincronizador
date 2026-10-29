@@ -766,47 +766,149 @@ async function extraerCalidad(page) {
     const MESES = { ene:1, feb:2, mar:3, abr:4, may:5, jun:6, jul:7, ago:8, sep:9, oct:10, nov:11, dic:12 };
     const limpiar = (t = '') => String(t ?? '').replace(/\s+/g, ' ').trim();
     const fichas = [];
-    const articles = document.querySelectorAll('article.cq-ficha');
-    articles.forEach((article) => {
+    document.querySelectorAll('article.cq-ficha').forEach((article) => {
       const dataId = article.getAttribute('data-cqp') || '';
       if (!dataId) return;
-      const nomEl = article.querySelector('.cq-f-nom');
-      const nombre = limpiar(nomEl ? nomEl.textContent : '');
-      const categoriaParts = [];
-      article.querySelectorAll('.cq-pill, .cq-marca').forEach((p) => { const txt = limpiar(p.textContent); if (txt) categoriaParts.push(txt); });
-      const categoria = categoriaParts.join(' · ');
-      const ctxEl = article.querySelector('.cq-f-ctx .cq-sep-i');
-      const contexto = limpiar(ctxEl ? ctxEl.textContent : '');
+      const nombre = limpiar(article.querySelector('.cq-f-nom')?.textContent);
+      const categoria = Array.from(article.querySelectorAll('.cq-pill, .cq-marca')).map((p) => limpiar(p.textContent)).filter(Boolean).join(' · ');
+      const contextos = Array.from(article.querySelectorAll('.cq-f-ctx .cq-sep-i')).map((el) => limpiar(el.textContent)).filter(Boolean);
+      const contexto = contextos.join(' · ');
+      const empresaContexto = contextos.find((value) => value !== 'Gente directa' && !/^Equipo de /i.test(value) && !/@/.test(value)) || null;
       let avisosNumero = null, avisosLimite = null, avisoExpira = null;
-      const avisoTextoEl = article.querySelector('.cq-med-t');
-      if (avisoTextoEl) {
-        const avisoTexto = limpiar(avisoTextoEl.textContent);
-        const m = avisoTexto.match(/Aviso\s*(\d+)\s*de\s*(\d+)/i);
-        if (m) { avisosNumero = parseInt(m[1], 10); avisosLimite = parseInt(m[2], 10); }
-        const mExp = avisoTexto.match(/(\d{1,2}\s+[a-záéíóúñ]+\s+\d{4})/i);
-        if (mExp) {
-          const pf = mExp[1].match(/(\d{1,2})\s+([a-záéíóúñ]+)\s+(\d{4})/i);
-          if (pf) {
-            const dia = parseInt(pf[1], 10);
-            const ms = pf[2].toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').slice(0, 3);
-            const mes = MESES[ms];
-            const anio = parseInt(pf[3], 10);
-            if (mes) avisoExpira = `${String(anio).padStart(4,'0')}-${String(mes).padStart(2,'0')}-${String(dia).padStart(2,'0')}`;
-          }
+      const avisoTexto = limpiar(article.querySelector('.cq-med-t')?.textContent);
+      const m = avisoTexto.match(/Aviso\s*(\d+)\s*de\s*(\d+)/i);
+      if (m) { avisosNumero = parseInt(m[1], 10); avisosLimite = parseInt(m[2], 10); }
+      const mExp = avisoTexto.match(/(\d{1,2}\s+[a-záéíóúñ]+\s+\d{4})/i);
+      if (mExp) {
+        const pf = mExp[1].match(/(\d{1,2})\s+([a-záéíóúñ]+)\s+(\d{4})/i);
+        if (pf) {
+          const mes = MESES[pf[2].toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').slice(0, 3)];
+          if (mes) avisoExpira = `${String(parseInt(pf[3], 10)).padStart(4,'0')}-${String(mes).padStart(2,'0')}-${String(parseInt(pf[1], 10)).padStart(2,'0')}`;
         }
       }
-      let avisoCliente = null;
-      const qEl = article.querySelector('.cq-decir .k .q, .cq-decir q');
-      if (qEl) avisoCliente = limpiar(qEl.textContent);
-      const detalleEl = article.querySelector('.cq-decir-mas');
-      const detalleMejora = limpiar(detalleEl ? detalleEl.textContent : '') || null;
-      let tendencia = null;
-      const empeoraEl = article.querySelector('.cq-marca.empeorando, .empeorando');
-      if (empeoraEl) { const txt = limpiar(empeoraEl.textContent); if (/empeor/i.test(txt)) tendencia = 'empeorando'; }
-      fichas.push({ data_id: dataId, nombre, categoria, avisos_numero: avisosNumero, avisos_limite: avisosLimite, aviso_expira: avisoExpira, aviso_cliente: avisoCliente, detalle_mejora: detalleMejora, tendencia, contexto, html_crudo: article.outerHTML || '' });
+      const avisoCliente = limpiar(article.querySelector('.cq-decir .k .q, .cq-decir q')?.textContent) || null;
+      const detalleMejora = limpiar(article.querySelector('.cq-decir-mas')?.textContent) || null;
+      const tendencia = article.querySelector('.cq-marca.empeorando, .empeorando') ? 'empeorando' : null;
+      const porText = limpiar(article.querySelector('.cq-f-por')?.textContent);
+      const titleMatch = porText.match(/Aviso del cliente\s*:\s*([^·]+)/i);
+      fichas.push({
+        data_id: dataId,
+        nombre,
+        empresa: empresaContexto,
+        categoria,
+        avisos_numero: avisosNumero,
+        avisos_limite: avisosLimite,
+        aviso_expira: avisoExpira,
+        aviso_cliente: avisoCliente,
+        feedback_titulo: titleMatch ? limpiar(titleMatch[1]) : undefined,
+        detalle_mejora: detalleMejora,
+        tendencia,
+        contexto,
+        html_crudo: article.outerHTML || '',
+      });
     });
     return fichas;
   });
+}
+
+function numeroLocal(texto) {
+  const match = String(texto ?? '').match(/-?\d[\d.,]*/);
+  if (!match) return null;
+  const normalizado = match[0].includes(',') ? match[0].replace(/\./g, '').replace(',', '.') : match[0];
+  const numero = Number(normalizado);
+  return Number.isFinite(numero) ? numero : null;
+}
+
+function parsearDetalleCalidad(detalle, ficha) {
+  const avisos = Array.isArray(detalle?.avisos) ? detalle.avisos : [];
+  const cuentas = Array.isArray(detalle?.cuentas) ? detalle.cuentas : [];
+  const feedbackDetalles = avisos.filter((aviso) => aviso.titulo || aviso.lo_que_pide_cliente).map((aviso) => ({
+    titulo: aviso.titulo || null,
+    lo_que_pide_cliente: aviso.lo_que_pide_cliente || null,
+  }));
+  const metricas = {
+    horas_subidas: null,
+    horas_aceptadas: null,
+    horas_pendientes: null,
+    horas_rechazadas: null,
+    porcentaje_rechazado: null,
+    rechazos_14d: null,
+    ultima_actividad: null,
+  };
+  const cuentasNormalizadas = cuentas.map((cuenta, index) => {
+    const valores = { ...metricas };
+    for (const texto of cuenta.metricas || []) {
+      const etiqueta = String(texto || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+      if (/\bsubidas\b/.test(etiqueta)) valores.horas_subidas = numeroLocal(texto);
+      else if (/\baceptadas\b/.test(etiqueta)) valores.horas_aceptadas = numeroLocal(texto);
+      else if (/\bpendientes\b/.test(etiqueta)) valores.horas_pendientes = numeroLocal(texto);
+      else if (/\brechazadas\b/.test(etiqueta)) valores.horas_rechazadas = numeroLocal(texto);
+      else if (/\brechazado\b/.test(etiqueta)) valores.porcentaje_rechazado = String(texto).replace(/\s*rechazado\s*$/i, '').trim();
+      else if (/\brechazos?\s+en\s+14\s+dias\b/.test(etiqueta)) valores.rechazos_14d = numeroLocal(texto);
+      else if (/ultima actividad/.test(etiqueta)) valores.ultima_actividad = String(texto).replace(/^.*?[uú]lt[ií]ma actividad\s*/i, '').trim() || null;
+    }
+    return {
+      data_id: ficha.data_id,
+      cuenta_key: `${normalizarClave(ficha.empresa || 'sin empresa')}:${normalizarClave(cuenta.etiqueta || 'cuenta')}:${index}`,
+      empresa: ficha.empresa || null,
+      etiqueta: cuenta.etiqueta || null,
+      es_actual: Boolean(cuenta.es_actual),
+      estado: cuenta.estado || null,
+      ...valores,
+    };
+  });
+  return {
+    feedback_titulo: feedbackDetalles[0]?.titulo || ficha.feedback_titulo || null,
+    lo_que_pide_cliente: feedbackDetalles[0]?.lo_que_pide_cliente || null,
+    feedback_detalles: feedbackDetalles,
+    cuentas: cuentasNormalizadas,
+  };
+}
+
+async function extraerDetalleCalidad(page, ficha) {
+  const articulos = page.locator('article.cq-ficha');
+  let articulo = null;
+  for (let index = 0; index < await articulos.count(); index++) {
+    const actual = articulos.nth(index);
+    if ((await actual.getAttribute('data-cqp')) === ficha.data_id) {
+      articulo = actual;
+      break;
+    }
+  }
+  if (!articulo) return null;
+  const boton = articulo.locator('button.cq-ver');
+  if (await boton.count() === 0) return null;
+  const modal = page.locator('#cqVer');
+  try {
+    await boton.click({ timeout: 10000 });
+    await modal.waitFor({ state: 'visible', timeout: 10000 });
+    await page.waitForFunction(() => {
+      const detalle = document.querySelector('#cqVer');
+      return Boolean(detalle && !detalle.querySelector('.cq-esq'));
+    }, null, { timeout: 15000 });
+    const datos = await modal.evaluate((root) => {
+      const limpiar = (texto) => String(texto ?? '').replace(/\s+/g, ' ').trim();
+      const avisos = Array.from(root.querySelectorAll('.cq-aviso-c')).map((aviso) => ({
+        titulo: limpiar(aviso.querySelector('.cq-aviso-t')?.textContent),
+        lo_que_pide_cliente: limpiar(aviso.querySelector('.cq-paso')?.textContent)
+          .replace(/^Lo que pide el cliente:\s*/i, '')
+          .replace(/\s*\(aún sin traducir\)\s*$/i, '') || null,
+      }));
+      const cuentas = Array.from(root.querySelectorAll('.cq-cta')).map((cuenta) => ({
+        etiqueta: limpiar(cuenta.querySelector('.cq-cta-h > b')?.textContent),
+        es_actual: cuenta.classList.contains('actual'),
+        estado: limpiar(cuenta.querySelector('.cq-est')?.textContent) || null,
+        metricas: Array.from(cuenta.querySelectorAll('.mb-mets .mb-met')).map((metrica) => limpiar(metrica.textContent)),
+      }));
+      return { avisos, cuentas };
+    });
+    return parsearDetalleCalidad(datos, ficha);
+  } finally {
+    if (await modal.count() > 0) {
+      await modal.locator('.cq-x').click().catch(() => {});
+      await modal.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
+    }
+  }
 }
 
 async function procesarEquipo(page) {
@@ -1106,18 +1208,63 @@ async function procesarComercios(page, hoy, anioReferencia) {
   const calidadAbierta = await abrirTab(page, 'epxTabBtn-calidad');
   if (!calidadAbierta) {
     console.warn('⚠️ No se pudo abrir la pestaña "Calidad". Saltando.');
-    return { escritos: 0, errores: 0 };
+    return { escritos: 0, errores: 0, cuentasEscritas: 0 };
   }
 
   const fichas = await extraerCalidad(page);
   console.log(`   Fichas de calidad encontradas: ${fichas.length}`);
   if (fichas.length === 0) {
     console.warn('⚠️ No hay fichas de calidad para escribir.');
-    return { escritos: 0, errores: 0 };
+    return { escritos: 0, errores: 0, cuentasEscritas: 0 };
+  }
+
+  const nombres = [...new Set(fichas.map((ficha) => ficha.nombre).filter(Boolean))];
+  const { data: equipo, error: equipoError } = await supabase
+    .from('equipo_empowerlink')
+    .select('nombre, fuente')
+    .in('nombre', nombres);
+  if (equipoError) console.warn(`⚠️ No se pudo resolver la empresa de las fichas: ${equipoError.message}`);
+  const fuentePorNombre = new Map((equipo || []).map((fila) => [normalizarClave(fila.nombre), String(fila.fuente || '').trim()]));
+  for (const ficha of fichas) {
+    const fuente = fuentePorNombre.get(normalizarClave(ficha.nombre));
+    if (fuente && fuente !== 'Gente directa') ficha.empresa = fuente;
+    else if (!ficha.empresa || ficha.empresa === 'Gente directa') ficha.empresa = null;
+  }
+
+  const cuentas = [];
+  const detalleIds = [];
+  for (const ficha of fichas) {
+    try {
+      const detalle = await extraerDetalleCalidad(page, ficha);
+      if (!detalle) continue;
+      Object.assign(ficha, {
+        feedback_titulo: detalle.feedback_titulo,
+        lo_que_pide_cliente: detalle.lo_que_pide_cliente,
+        feedback_detalles: detalle.feedback_detalles,
+      });
+      cuentas.push(...detalle.cuentas);
+      detalleIds.push(ficha.data_id);
+    } catch (error) {
+      console.warn(`⚠️ No se pudo leer el detalle de calidad ${ficha.data_id}: ${error.message}`);
+    }
   }
 
   const resultado = await upsertPorLotes('empowerlink_calidad', fichas, 'data_id');
-  return resultado;
+  if (detalleIds.length > 0) {
+    const { error: deleteError } = await supabase
+      .from('empowerlink_calidad_cuentas')
+      .delete()
+      .in('data_id', detalleIds);
+    if (deleteError) console.warn(`⚠️ No se pudieron reemplazar las cuentas de calidad: ${deleteError.message}`);
+  }
+  const cuentasResultado = cuentas.length > 0
+    ? await upsertPorLotes('empowerlink_calidad_cuentas', cuentas, 'data_id,cuenta_key')
+    : { escritos: 0, errores: 0 };
+  return {
+    escritos: resultado.escritos,
+    errores: resultado.errores + cuentasResultado.errores,
+    cuentasEscritas: cuentasResultado.escritos,
+  };
 }
 
 function sumarDiasCaracas(fechaYYYYMMDD, dias) {
@@ -1352,7 +1499,7 @@ async function run() {
     if (resumen.equipo.rechazadas) console.log(`║   ↳ Rechazadas:   ${(resumen.equipo.rechazadas.escritos ?? 0).toString().padEnd(10)} escritas | ${(resumen.equipo.rechazadas.errores ?? 0).toString().padStart(3)} errores ║`);
     console.log(`║ Ranking (directo): ${(resumen.ranking.escritas ?? 0).toString().padEnd(10)} escritas | ${(resumen.ranking.errores ?? 0).toString().padStart(3)} errores ║`);
     console.log(`║ Comercios:        ${(resumen.comercios.escritas ?? 0).toString().padEnd(10)} escritas | ${(resumen.comercios.errores ?? 0).toString().padStart(3)} errores ║`);
-    console.log(`║ Calidad:          ${(resumen.calidad.escritos ?? 0).toString().padEnd(10)} escritas | ${(resumen.calidad.errores ?? 0).toString().padStart(3)} errores ║`);
+    console.log(`║ Calidad:          ${(resumen.calidad.escritos ?? 0).toString().padEnd(10)} fichas | ${(resumen.calidad.cuentasEscritas ?? 0).toString().padEnd(6)} cuentas | ${(resumen.calidad.errores ?? 0).toString().padStart(3)} errores ║`);
     console.log(`║ Snapshot:         ${(resumen.snapshot.escritos ?? 0).toString().padEnd(10)} escritas | ${(resumen.snapshot.errores ?? 0).toString().padStart(3)} errores ║`);
     console.log(`║ Estado (activo):    ${(resumen.estado.activos ?? 0).toString().padEnd(8)} miembros ║`);
     console.log(`║ Estado (inactivo):  ${(resumen.estado.inactivos ?? 0).toString().padEnd(8)} miembros ║`);
@@ -1393,6 +1540,10 @@ module.exports = {
   sumarDiasCaracas,
   upsertPorLotes,
   extraerRanking,
+  extraerCalidad,
+  extraerDetalleCalidad,
+  parsearDetalleCalidad,
+  numeroLocal,
   parsearRectTitle,
   parsearImgAlt,
   ajustarVentana,
