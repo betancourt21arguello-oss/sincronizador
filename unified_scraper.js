@@ -921,9 +921,22 @@ async function procesarEquipo(page) {
     console.warn('⚠️ No se pudo abrir la pestaña "Su gente". Saltando equipo.');
     return { escritos: 0, errores: 0, cambiosSupervisor: 0 };
   }
-  // Asegurar que se lee la vista "Aprobadas" (no "Producidas"), igual que
-  // hacen procesarRanking y procesarComercios antes de extraer filas.
-  await clickRankingButton(page, MEDIDA_BTN.apr);
+  // Hacer clic en "Aprobadas" directamente (sin esperarRanking, que está
+  // diseñado para la vista de ranking y hace timeout en la vista de equipo).
+  const btnApr = page.locator(MEDIDA_BTN.apr);
+  const btnCount = await btnApr.count();
+  if (btnCount > 0) {
+    const ariaPressed = await btnApr.getAttribute('aria-pressed');
+    const className = await btnApr.getAttribute('class') || '';
+    const yaActivo = ariaPressed === 'true' || className.includes('on');
+    if (!yaActivo) {
+      console.log('→ Haciendo clic en Aprobadas (equipo)...');
+      await btnApr.click({ timeout: 10000 });
+      await page.waitForTimeout(1500);
+    } else {
+      console.log('→ Aprobadas ya está activo (equipo).');
+    }
+  }
   const filasEquipo = await extraerEquipo(page);
   console.log(`   Miembros del equipo encontrados: ${filasEquipo.length}`);
   if (filasEquipo.length === 0) {
@@ -962,9 +975,14 @@ async function procesarEquipo(page) {
 
   // Upsert: insertar nuevos y actualizar supervisor (y demás campos) de existentes.
   // La PK es `nombre`, por eso onConflict apunta a ella.
+  // NO se escribe horas_aprobadas: ese campo es de get_podio_equipo (RPC), no
+  // del scraper del portal (que lee la vista "Su gente" y puede traer un total
+  // distinto al del ranking de aprobadas). Sobrescribirlo corrompe el total
+  // mensual de los miembros Tier 2 (caso Richard: 52,8h vs 21,3h del portal).
   let escritos = 0, errores = 0;
   console.log(`→ Upsert ${unicas.length} registros en "equipo_empowerlink" (match por nombre)...`);
-  const { error } = await supabase.from('equipo_empowerlink').upsert(unicas, { onConflict: 'nombre' });
+  const unicasSinHoras = unicas.map(({ horas_aprobadas, ...rest }) => rest);
+  const { error } = await supabase.from('equipo_empowerlink').upsert(unicasSinHoras, { onConflict: 'nombre' });
   if (!error) {
     escritos = unicas.length;
   } else {
