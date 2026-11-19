@@ -921,7 +921,9 @@ async function procesarEquipo(page) {
     console.warn('⚠️ No se pudo abrir la pestaña "Su gente". Saltando equipo.');
     return { escritos: 0, errores: 0, cambiosSupervisor: 0 };
   }
-
+  // Asegurar que se lee la vista "Aprobadas" (no "Producidas"), igual que
+  // hacen procesarRanking y procesarComercios antes de extraer filas.
+  await clickRankingButton(page, MEDIDA_BTN.apr);
   const filasEquipo = await extraerEquipo(page);
   console.log(`   Miembros del equipo encontrados: ${filasEquipo.length}`);
   if (filasEquipo.length === 0) {
