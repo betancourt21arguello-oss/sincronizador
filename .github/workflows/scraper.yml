@@ -1,8 +1,8 @@
-name: Scraper Unificado EmpowerLink (Hora Venezuela)
+﻿name: Scraper Unificado EmpowerLink (Hora Venezuela)
 
 on:
   # Corre cada hora entre las 6:00 AM y 8:00 PM hora de Venezuela (UTC-4).
-  # 6 AM VZ = 10:00 UTC ... 8 PM VZ = 00:00 UTC (día siguiente)
+  # 6 AM VZ = 10:00 UTC ... 8 PM VZ = 00:00 UTC (dÃ­a siguiente)
   schedule:
     - cron: '0 10-23,0 * * *'
   workflow_dispatch:
@@ -39,6 +39,27 @@ jobs:
           # scraper la deduce de la identidad ya registrada en esa tabla.
           ASESOR_ALIAS: ${{ secrets.ASESOR_ALIAS }}
         run: node unified_scraper.js
+
+      # El Podio ya NO llama a la API de TTAI desde el navegador. Esta funcion
+      # trae el roster completo, los clips rechazados y los snapshots diarios, y
+      # los guarda en Supabase. Corre aunque el scraper falle (son fuentes
+      # independientes). Requiere el secreto TTAI_SYNC_SECRET en el repo.
+      - name: Sincronizar TTAI â†’ Supabase
+        if: always()
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          TTAI_SYNC_SECRET: ${{ secrets.TTAI_SYNC_SECRET }}
+        run: |
+          echo "Sincronizando roster TTAI a Supabase..."
+          curl -fsS --max-time 240 -X POST "$SUPABASE_URL/functions/v1/tier2-partner" \
+            -H "Content-Type: application/json" \
+            -H "apikey: $SUPABASE_KEY" \
+            -H "Authorization: Bearer $SUPABASE_KEY" \
+            -H "x-sync-secret: $TTAI_SYNC_SECRET" \
+            --data '{"action":"sync"}'
+          echo ""
+          echo "TTAI sincronizado."
 
       - name: Resumir resultado
         if: always()
